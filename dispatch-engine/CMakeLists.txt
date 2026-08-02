@@ -45,6 +45,7 @@ FetchContent_MakeAvailable(pugixml)
 add_library(dispatch_core STATIC
     src/graph.cpp
     src/osm_graph_loader.cpp
+    src/dijkstra.cpp
 )
 target_include_directories(dispatch_core PUBLIC include)
 target_link_libraries(dispatch_core PUBLIC pugixml::pugixml)
@@ -78,6 +79,7 @@ FetchContent_MakeAvailable(doctest)
 
 add_executable(dispatch_engine_tests
     tests/test_osm_graph_loader.cpp
+    tests/test_dijkstra.cpp
 )
 target_link_libraries(dispatch_engine_tests PRIVATE dispatch_core doctest::doctest)
 
