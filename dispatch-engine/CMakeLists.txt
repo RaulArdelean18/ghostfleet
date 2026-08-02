@@ -86,6 +86,12 @@ target_link_libraries(benchmark_dijkstra PRIVATE dispatch_core)
 add_executable(benchmark_astar tools/benchmark_astar.cpp)
 target_link_libraries(benchmark_astar PRIVATE dispatch_core)
 
+# Manual benchmark harness (see tools/benchmark_spatial_index.cpp): grid vs.
+# k-d tree agreement plus build/update/query timing. Not part of the
+# automated test suite.
+add_executable(benchmark_spatial_index tools/benchmark_spatial_index.cpp)
+target_link_libraries(benchmark_spatial_index PRIVATE dispatch_core)
+
 enable_testing()
 
 FetchContent_Declare(
