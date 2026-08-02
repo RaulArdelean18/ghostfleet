@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(dispatch_engine CXX)
 
+# pugixml/doctest (fetched below) declare a cmake_minimum_required below
+# what CMake >= 4.0 accepts at all; this only relaxes the policy floor
+# for those subprojects, it doesn't change our own required version.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -27,11 +32,28 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(httplib)
 
+set(PUGIXML_NO_XPATH ON CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    pugixml
+    GIT_REPOSITORY https://github.com/zeux/pugixml.git
+    GIT_TAG v1.14
+)
+FetchContent_MakeAvailable(pugixml)
+
+# Graph / OSM-loading code shared between the dispatch_engine executable
+# and the test binary, so both link the same compiled objects.
+add_library(dispatch_core STATIC
+    src/graph.cpp
+    src/osm_graph_loader.cpp
+)
+target_include_directories(dispatch_core PUBLIC include)
+target_link_libraries(dispatch_core PUBLIC pugixml::pugixml)
+
 add_executable(dispatch_engine
     src/main.cpp
 )
 
-target_link_libraries(dispatch_engine PRIVATE httplib::httplib)
+target_link_libraries(dispatch_engine PRIVATE dispatch_core httplib::httplib)
 
 if(WIN32)
     target_link_libraries(dispatch_engine PRIVATE ws2_32)
@@ -39,3 +61,25 @@ else()
     find_package(Threads REQUIRED)
     target_link_libraries(dispatch_engine PRIVATE Threads::Threads)
 endif()
+
+# Manual verification tool (see tools/graph_stats.cpp), not part of the
+# automated test suite.
+add_executable(graph_stats tools/graph_stats.cpp)
+target_link_libraries(graph_stats PRIVATE dispatch_core)
+
+enable_testing()
+
+FetchContent_Declare(
+    doctest
+    GIT_REPOSITORY https://github.com/doctest/doctest.git
+    GIT_TAG v2.4.11
+)
+FetchContent_MakeAvailable(doctest)
+
+add_executable(dispatch_engine_tests
+    tests/test_osm_graph_loader.cpp
+)
+target_link_libraries(dispatch_engine_tests PRIVATE dispatch_core doctest::doctest)
+
+include(${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake)
+doctest_discover_tests(dispatch_engine_tests)
