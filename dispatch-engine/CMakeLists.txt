@@ -68,6 +68,12 @@ endif()
 add_executable(graph_stats tools/graph_stats.cpp)
 target_link_libraries(graph_stats PRIVATE dispatch_core)
 
+# Manual benchmark harness (see tools/benchmark_dijkstra.cpp): correctness
+# vs. brute force on small graphs, plus timing. Not part of the automated
+# test suite.
+add_executable(benchmark_dijkstra tools/benchmark_dijkstra.cpp)
+target_link_libraries(benchmark_dijkstra PRIVATE dispatch_core)
+
 enable_testing()
 
 FetchContent_Declare(
