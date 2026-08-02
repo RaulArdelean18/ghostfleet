@@ -1,8 +1,10 @@
-// A* benchmark: correctness vs. Dijkstra, plus timing and nodes expanded.
-// Manual tool, not part of the automated test suite.
+// A* benchmark: plain (straight-line) vs. ALT (landmark) heuristic vs.
+// Dijkstra. Manual tool, not part of the automated test suite.
 #include "astar.h"
+#include "astar_alt.h"
 #include "dijkstra.h"
 #include "graph.h"
+#include "landmarks.h"
 #include "osm_graph_loader.h"
 
 #include <algorithm>
@@ -21,12 +23,15 @@
 namespace {
 
 using ghostfleet::AStar;
+using ghostfleet::AStarALT;
 using ghostfleet::Dijkstra;
 using ghostfleet::Graph;
+using ghostfleet::Landmarks;
 
 constexpr double kEpsilon = 1e-6;
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kEarthRadiusM = 6371000.0;
+constexpr std::size_t kLandmarkCount = 16;
 
 double toRadians(double deg) { return deg * kPi / 180.0; }
 
@@ -73,8 +78,8 @@ struct CorrectnessResult {
     int failures = 0;
 };
 
-// A*'s distance must match Dijkstra's, for random (source, target) pairs.
-CorrectnessResult runCorrectnessCheck(const Graph &graph, int trials, std::mt19937 &rng) {
+CorrectnessResult runCorrectnessCheck(const Graph &graph, const Landmarks &landmarks, int trials,
+                                       std::mt19937 &rng) {
     std::vector<std::uint64_t> ids;
     ids.reserve(graph.nodes().size());
     for (const auto &[id, node] : graph.nodes()) ids.push_back(id);
@@ -82,6 +87,7 @@ CorrectnessResult runCorrectnessCheck(const Graph &graph, int trials, std::mt199
 
     Dijkstra dijkstra(graph);
     AStar astar(graph);
+    AStarALT astarAlt(graph, landmarks);
 
     CorrectnessResult result;
     for (auto t = 0; t < trials; ++t) {
@@ -90,11 +96,13 @@ CorrectnessResult runCorrectnessCheck(const Graph &graph, int trials, std::mt199
 
         dijkstra.run(source);
         astar.run(source, target);
+        astarAlt.run(source, target);
 
         const bool expectedReached = dijkstra.reached(target);
-        auto ok = expectedReached == astar.reached();
+        auto ok = expectedReached == astar.reached() and expectedReached == astarAlt.reached();
         if (ok and expectedReached) {
-            ok = std::abs(dijkstra.distanceTo(target) - astar.distance()) < kEpsilon;
+            ok = std::abs(dijkstra.distanceTo(target) - astar.distance()) < kEpsilon and
+                 std::abs(dijkstra.distanceTo(target) - astarAlt.distance()) < kEpsilon;
         }
 
         ++result.trials;
@@ -102,7 +110,8 @@ CorrectnessResult runCorrectnessCheck(const Graph &graph, int trials, std::mt199
             ++result.failures;
             std::cerr << "correctness FAILURE: source=" << source << " target=" << target
                       << " dijkstra=" << dijkstra.distanceTo(target)
-                      << " astar=" << astar.distance() << "\n";
+                      << " astar=" << astar.distance() << " astar_alt=" << astarAlt.distance()
+                      << "\n";
         }
     }
     return result;
@@ -126,12 +135,16 @@ TimingStats summarize(std::vector<double> samplesMs) {
 struct QueryBenchmark {
     TimingStats dijkstraTiming;
     TimingStats astarTiming;
+    TimingStats astarAltTiming;
     double dijkstraMeanExpanded = 0.0;
     double astarMeanExpanded = 0.0;
+    double astarAltMeanExpanded = 0.0;
+    double landmarkPrepMs = 0.0;
+    std::size_t landmarkCount = 0;
 };
 
-// Times Dijkstra (full tree) vs. A* (source->target) and tracks nodes expanded.
-QueryBenchmark runQueryBenchmark(const Graph &graph, int runs, std::mt19937 &rng) {
+QueryBenchmark runQueryBenchmark(const Graph &graph, const Landmarks &landmarks,
+                                  double landmarkPrepMs, int runs, std::mt19937 &rng) {
     std::vector<std::uint64_t> ids;
     ids.reserve(graph.nodes().size());
     for (const auto &[id, node] : graph.nodes()) ids.push_back(id);
@@ -139,12 +152,15 @@ QueryBenchmark runQueryBenchmark(const Graph &graph, int runs, std::mt19937 &rng
 
     Dijkstra dijkstra(graph);
     AStar astar(graph);
+    AStarALT astarAlt(graph, landmarks);
 
-    std::vector<double> dijkstraMs, astarMs;
+    std::vector<double> dijkstraMs, astarMs, astarAltMs;
     dijkstraMs.reserve(runs);
     astarMs.reserve(runs);
+    astarAltMs.reserve(runs);
     double dijkstraExpandedTotal = 0.0;
     double astarExpandedTotal = 0.0;
+    double astarAltExpandedTotal = 0.0;
 
     for (auto i = 0; i < runs; ++i) {
         const auto source = ids[pick(rng)];
@@ -161,13 +177,23 @@ QueryBenchmark runQueryBenchmark(const Graph &graph, int runs, std::mt19937 &rng
         end = std::chrono::steady_clock::now();
         astarMs.push_back(std::chrono::duration<double, std::milli>(end - start).count());
         astarExpandedTotal += static_cast<double>(astar.expandedCount());
+
+        start = std::chrono::steady_clock::now();
+        astarAlt.run(source, target);
+        end = std::chrono::steady_clock::now();
+        astarAltMs.push_back(std::chrono::duration<double, std::milli>(end - start).count());
+        astarAltExpandedTotal += static_cast<double>(astarAlt.expandedCount());
     }
 
     QueryBenchmark result;
     result.dijkstraTiming = summarize(dijkstraMs);
     result.astarTiming = summarize(astarMs);
+    result.astarAltTiming = summarize(astarAltMs);
     result.dijkstraMeanExpanded = dijkstraExpandedTotal / runs;
     result.astarMeanExpanded = astarExpandedTotal / runs;
+    result.astarAltMeanExpanded = astarAltExpandedTotal / runs;
+    result.landmarkPrepMs = landmarkPrepMs;
+    result.landmarkCount = landmarks.landmarkCount();
     return result;
 }
 
@@ -179,9 +205,24 @@ void printRow(const std::string &label, std::size_t nodeCount, std::size_t edgeC
     std::cout << "  " << std::left << std::setw(24) << "dijkstra (full tree)" << std::right
               << std::setw(12) << bench.dijkstraTiming.meanMs << " ms mean" << std::setw(14)
               << bench.dijkstraMeanExpanded << " nodes expanded (mean)\n";
+    std::cout << "  " << std::left << std::setw(24) << "A* ALT (landmarks)" << std::right
+              << std::setw(12) << bench.astarAltTiming.meanMs << " ms mean" << std::setw(14)
+              << bench.astarAltMeanExpanded << " nodes expanded (mean)"
+              << "  [" << bench.landmarkCount << " landmarks, prep " << bench.landmarkPrepMs
+              << " ms]\n";
     std::cout << "  " << std::left << std::setw(24) << "A* (point-to-point)" << std::right
               << std::setw(12) << bench.astarTiming.meanMs << " ms mean" << std::setw(14)
               << bench.astarMeanExpanded << " nodes expanded (mean)\n";
+}
+
+// Selects kLandmarkCount landmarks over `graph`, timing the preprocessing.
+Landmarks buildLandmarks(const Graph &graph, double &prepMsOut) {
+    Landmarks landmarks(graph);
+    const auto start = std::chrono::steady_clock::now();
+    landmarks.select(kLandmarkCount);
+    const auto end = std::chrono::steady_clock::now();
+    prepMsOut = std::chrono::duration<double, std::milli>(end - start).count();
+    return landmarks;
 }
 
 } // namespace
@@ -189,21 +230,25 @@ void printRow(const std::string &label, std::size_t nodeCount, std::size_t edgeC
 int main(int argc, char **argv) {
     std::mt19937 rng(42); // fixed seed for reproducibility
 
-    std::cout << "=== A* correctness vs. Dijkstra (random geo graphs) ===\n";
+    std::cout << "=== A* / ALT A* correctness vs. Dijkstra (random geo graphs) ===\n";
     int totalTrials = 0, totalFailures = 0;
     for (auto nodeCount : {5, 20, 100}) {
         const auto graph = randomGeoGraph(nodeCount, nodeCount * 3, rng);
-        const auto correctness = runCorrectnessCheck(graph, /*trials=*/200, rng);
+        double prepMs = 0.0;
+        const auto landmarks = buildLandmarks(graph, prepMs);
+        const auto correctness = runCorrectnessCheck(graph, landmarks, /*trials=*/200, rng);
         totalTrials += correctness.trials;
         totalFailures += correctness.failures;
     }
     std::cout << (totalTrials - totalFailures) << "/" << totalTrials
               << " (source, target) pairs matched Dijkstra\n\n";
 
-    std::cout << "=== A* vs. Dijkstra: timing and nodes expanded ===\n";
+    std::cout << "=== A* vs. ALT A* vs. Dijkstra: timing and nodes expanded ===\n";
     for (auto nodeCount : {1000, 10000, 100000}) {
         const auto graph = randomGeoGraph(nodeCount, nodeCount * 3, rng);
-        const auto bench = runQueryBenchmark(graph, /*runs=*/20, rng);
+        double prepMs = 0.0;
+        const auto landmarks = buildLandmarks(graph, prepMs);
+        const auto bench = runQueryBenchmark(graph, landmarks, prepMs, /*runs=*/20, rng);
         printRow("synthetic random", graph.nodeCount(), graph.edgeCount(), bench);
     }
 
@@ -212,7 +257,9 @@ int main(int argc, char **argv) {
     if (probe.good()) {
         probe.close();
         const auto graph = ghostfleet::OsmGraphLoader::loadFromFile(osmPath);
-        const auto bench = runQueryBenchmark(graph, /*runs=*/20, rng);
+        double prepMs = 0.0;
+        const auto landmarks = buildLandmarks(graph, prepMs);
+        const auto bench = runQueryBenchmark(graph, landmarks, prepMs, /*runs=*/20, rng);
         printRow("cluj-napoca (real OSM)", graph.nodeCount(), graph.edgeCount(), bench);
     } else {
         std::cout << "(skipping real OSM benchmark: '" << osmPath
