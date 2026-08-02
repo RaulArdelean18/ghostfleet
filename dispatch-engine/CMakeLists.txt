@@ -47,6 +47,7 @@ add_library(dispatch_core STATIC
     src/osm_graph_loader.cpp
     src/dijkstra.cpp
     src/reversed_dijkstra.cpp
+    src/astar.cpp
 )
 target_include_directories(dispatch_core PUBLIC include)
 target_link_libraries(dispatch_core PUBLIC pugixml::pugixml)
@@ -75,6 +76,12 @@ target_link_libraries(graph_stats PRIVATE dispatch_core)
 add_executable(benchmark_dijkstra tools/benchmark_dijkstra.cpp)
 target_link_libraries(benchmark_dijkstra PRIVATE dispatch_core)
 
+# Manual benchmark harness (see tools/benchmark_astar.cpp): A* correctness
+# vs. Dijkstra plus timing/nodes-expanded comparison. Not part of the
+# automated test suite.
+add_executable(benchmark_astar tools/benchmark_astar.cpp)
+target_link_libraries(benchmark_astar PRIVATE dispatch_core)
+
 enable_testing()
 
 FetchContent_Declare(
@@ -88,6 +95,7 @@ add_executable(dispatch_engine_tests
     tests/test_osm_graph_loader.cpp
     tests/test_dijkstra.cpp
     tests/test_reversed_dijkstra.cpp
+    tests/test_astar.cpp
 )
 target_link_libraries(dispatch_engine_tests PRIVATE dispatch_core doctest::doctest)
 

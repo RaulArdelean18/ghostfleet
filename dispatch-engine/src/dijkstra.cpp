@@ -19,6 +19,7 @@ void Dijkstra::run(std::uint64_t source) {
     Distance.clear();
     Parent.clear();
     Source = source;
+    Expanded = 0;
 
     if (!SourceGraph.hasNode(source)) return;
 
@@ -34,6 +35,8 @@ void Dijkstra::run(std::uint64_t source) {
 
         const auto settled = Distance.find(node);
         if (settled != Distance.end() and dist > settled->second) continue;
+
+        ++Expanded;
 
         for (auto &edge : SourceGraph.neighbors(node)) {
             const double newDist = dist + travelTime(edge);
