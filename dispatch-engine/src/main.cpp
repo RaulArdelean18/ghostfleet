@@ -1,6 +1,7 @@
 #include "httplib.h"
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -32,32 +33,60 @@ bool requireUint64(const json &body, const std::string &field,
     return true;
 }
 
+std::string vehicleStatusName(DispatchService::VehicleStatus status) {
+    switch (status) {
+        case DispatchService::VehicleStatus::Idle: return "idle";
+        case DispatchService::VehicleStatus::Assigned: return "assigned";
+        case DispatchService::VehicleStatus::Boarding: return "boarding";
+        case DispatchService::VehicleStatus::OnTrip: return "on_trip";
+    }
+    return "idle";
+}
+
+std::string requestStatusName(DispatchService::RequestStatus status) {
+    switch (status) {
+        case DispatchService::RequestStatus::Pending: return "pending";
+        case DispatchService::RequestStatus::Assigned: return "assigned";
+        case DispatchService::RequestStatus::PickedUp: return "picked_up";
+    }
+    return "pending";
+}
+
 json vehicleToJson(const DispatchService::VehicleState &vehicle, const Graph &graph) {
     const auto &node = graph.node(vehicle.node_id);
     json out{{"vehicle_id", vehicle.vehicle_id},
              {"node_id", vehicle.node_id},
              {"lat", node.lat},
              {"lon", node.lon},
-             {"status", vehicle.status == DispatchService::VehicleStatus::Idle
-                            ? "idle"
-                            : "assigned"}};
-    if (vehicle.status == DispatchService::VehicleStatus::Assigned) {
+             {"status", vehicleStatusName(vehicle.status)}};
+    if (vehicle.status != DispatchService::VehicleStatus::Idle) {
         out["request_id"] = vehicle.assigned_request_id;
         out["eta_s"] = vehicle.eta_s;
+        out["remaining_s"] = vehicle.remaining_s;
+
+        json path = json::array();
+        for (const auto nodeId : vehicle.leg_path_node_ids) {
+            const auto &pathNode = graph.node(nodeId);
+            path.push_back({pathNode.lon, pathNode.lat});
+        }
+        out["leg_path"] = path;
     }
     return out;
 }
 
 json requestToJson(const DispatchService::RequestState &request, const Graph &graph) {
     const auto &node = graph.node(request.node_id);
+    const auto &destination = graph.node(request.destination_node_id);
     json out{{"request_id", request.request_id},
              {"node_id", request.node_id},
              {"lat", node.lat},
              {"lon", node.lon},
-             {"status", request.status == DispatchService::RequestStatus::Pending
-                            ? "pending"
-                            : "assigned"}};
-    if (request.status == DispatchService::RequestStatus::Assigned) {
+             {"destination_node_id", request.destination_node_id},
+             {"destination_lat", destination.lat},
+             {"destination_lon", destination.lon},
+             {"distance_m", request.distance_m},
+             {"status", requestStatusName(request.status)}};
+    if (request.status != DispatchService::RequestStatus::Pending) {
         out["vehicle_id"] = request.assigned_vehicle_id;
         out["eta_s"] = request.eta_s;
     }
@@ -96,9 +125,15 @@ int main() {
         if (!requireUint64(body, "vehicle_id", res, vehicle_id)) return;
         if (!requireUint64(body, "node_id", res, node_id)) return;
 
-        if (service.addVehicle(vehicle_id, node_id) == DispatchService::AddResult::UnknownNode) {
-            writeError(res, 400, "unknown node_id");
-            return;
+        switch (service.addVehicle(vehicle_id, node_id)) {
+            case DispatchService::AddResult::UnknownNode:
+                writeError(res, 400, "unknown node_id");
+                return;
+            case DispatchService::AddResult::VehicleBusy:
+                writeError(res, 409, "vehicle is currently on a trip");
+                return;
+            case DispatchService::AddResult::Ok:
+                break;
         }
 
         res.set_content(json{{"vehicle_id", vehicle_id}, {"node_id", node_id}, {"status", "idle"}}.dump(),
@@ -123,22 +158,43 @@ int main() {
             return;
         }
 
-        res.set_content(
-            json{{"request_id", request_id}, {"node_id", node_id}, {"status", "pending"}}.dump(),
-            "application/json");
+        // Round-trip through requests() so the response matches what tick()/state() will see.
+        const auto requests = service.requests();
+        const auto match = std::find_if(requests.begin(), requests.end(),
+                                        [&](const auto &r) { return r.request_id == request_id; });
+
+        res.set_content(requestToJson(*match, graph).dump(), "application/json");
     });
 
     server.Post("/tick", [&](const httplib::Request &, httplib::Response &res) {
-        const auto assignments = service.tick();
+        const auto result = service.tick();
 
         json assignmentsJson = json::array();
-        for (const auto &assignment : assignments) {
+        for (const auto &assignment : result.assignments) {
             assignmentsJson.push_back({{"vehicle_id", assignment.vehicle_id},
                                        {"request_id", assignment.request_id},
                                        {"eta_s", assignment.eta_s}});
         }
 
-        res.set_content(json{{"assignments", assignmentsJson}}.dump(), "application/json");
+        json pickupsJson = json::array();
+        for (const auto &pickup : result.pickups) {
+            pickupsJson.push_back({{"vehicle_id", pickup.vehicle_id},
+                                   {"request_id", pickup.request_id},
+                                   {"eta_s", pickup.eta_s}});
+        }
+
+        json completionsJson = json::array();
+        for (const auto &completion : result.completions) {
+            completionsJson.push_back({{"vehicle_id", completion.vehicle_id},
+                                       {"request_id", completion.request_id},
+                                       {"distance_m", completion.distance_m}});
+        }
+
+        res.set_content(json{{"assignments", assignmentsJson},
+                             {"pickups", pickupsJson},
+                             {"completions", completionsJson}}
+                             .dump(),
+                         "application/json");
     });
 
     server.Get("/nearest-node", [&](const httplib::Request &req, httplib::Response &res) {

@@ -1,8 +1,10 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <random>
 #include <unordered_map>
 #include <vector>
 
@@ -19,29 +21,39 @@ class DispatchService {
     DispatchService(const Graph &graph, double cell_size_m,
                      std::size_t match_k);
 
-    enum class AddResult { Ok, UnknownNode };
+    enum class AddResult { Ok, UnknownNode, VehicleBusy };
 
-    // Upsert: re-adding a vehicle_id marks it idle at the new node.
+    // Upsert: re-adding an idle vehicle_id relocates it; a busy one (mid-trip) returns VehicleBusy instead.
     AddResult addVehicle(std::uint64_t vehicle_id, std::uint64_t node_id);
+
+    // Destination is picked by the service itself (a random reachable node),
+    // since clients only supply a pickup point.
     AddResult addRequest(std::uint64_t request_id, std::uint64_t node_id);
 
-    enum class VehicleStatus { Idle, Assigned };
-    enum class RequestStatus { Pending, Assigned };
+    // Life cycle once assigned: Assigned (-> pickup) -> Boarding (dwell) -> OnTrip (-> destination) -> Idle.
+    enum class VehicleStatus { Idle, Assigned, Boarding, OnTrip };
+    enum class RequestStatus { Pending, Assigned, PickedUp };
 
     struct VehicleState {
         std::uint64_t vehicle_id;
         std::uint64_t node_id;
         VehicleStatus status;
-        std::uint64_t assigned_request_id = 0; // valid iff status == Assigned
-        double eta_s = 0.0;
+        std::uint64_t assigned_request_id = 0; // valid iff status != Idle
+        double eta_s = 0.0; // total duration of the current leg, set when it starts
+        double remaining_s = 0.0; // countdown for the current leg
+        std::vector<std::uint64_t> leg_path_node_ids; // current leg's route; empty while idle
     };
 
     struct RequestState {
         std::uint64_t request_id;
-        std::uint64_t node_id;
+        std::uint64_t node_id; // pickup
         RequestStatus status;
-        std::uint64_t assigned_vehicle_id = 0; // valid iff status == Assigned
+        std::uint64_t assigned_vehicle_id = 0; // valid iff status != Pending
         double eta_s = 0.0;
+        std::uint64_t destination_node_id = 0;
+        double distance_m = 0.0;   // road-network distance, pickup -> destination
+        double dropoff_eta_s = 0.0; // travel time, pickup -> destination
+        std::vector<std::uint64_t> destination_path_node_ids; // pickup -> destination route
     };
 
     struct TickAssignment {
@@ -50,8 +62,28 @@ class DispatchService {
         double eta_s;
     };
 
-    // Matches pending requests against idle vehicles; unmatched requests retry next tick.
-    std::vector<TickAssignment> tick();
+    // Passenger boarded; vehicle now en route to the destination.
+    struct TickPickup {
+        std::uint64_t vehicle_id;
+        std::uint64_t request_id;
+        double eta_s; // dropoff ETA, just started
+    };
+
+    // Trip done; the request no longer exists in requests().
+    struct TickCompletion {
+        std::uint64_t vehicle_id;
+        std::uint64_t request_id;
+        double distance_m;
+    };
+
+    struct TickResult {
+        std::vector<TickAssignment> assignments;
+        std::vector<TickPickup> pickups;
+        std::vector<TickCompletion> completions;
+    };
+
+    // Advances in-progress trips by elapsed_s (wall-clock if not given), then matches pending requests.
+    TickResult tick(std::optional<double> elapsed_s = std::nullopt);
 
     std::vector<VehicleState> vehicles() const;
     std::vector<RequestState> requests() const;
@@ -65,10 +97,25 @@ class DispatchService {
     std::optional<NearestNode> nearestNode(double lat, double lon) const;
 
   private:
+    struct DestinationPick {
+        std::uint64_t node_id;
+        double distance_m;
+        double eta_s;
+        std::vector<std::uint64_t> path_node_ids; // pickup -> destination route
+    };
+
+    // Random reachable node within an in-city radius of pickup_node_id; falls back to straight-line estimate.
+    DestinationPick pickDestination(std::uint64_t pickup_node_id);
+
     const Graph &RoadGraph;
     MatchingPipeline Pipeline;
     std::size_t MatchK;
     GridIndex NodeIndex;
+    std::size_t NodeCount;
+    std::mt19937 Rng;
+
+    std::chrono::steady_clock::time_point LastTickTime;
+    bool HasTicked = false;
 
     std::unordered_map<std::uint64_t, VehicleState> Vehicles;
     std::unordered_map<std::uint64_t, RequestState> Requests;

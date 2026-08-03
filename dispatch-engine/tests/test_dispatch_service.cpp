@@ -44,7 +44,8 @@ TEST_CASE("tick matches a pending request to an idle vehicle and updates state")
     service.addVehicle(1, 1);
     service.addRequest(100, 100);
 
-    const auto assignments = service.tick();
+    const auto result = service.tick();
+    const auto &assignments = result.assignments;
     REQUIRE(assignments.size() == 1);
     CHECK(assignments[0].vehicle_id == 1);
     CHECK(assignments[0].request_id == 100);
@@ -67,11 +68,11 @@ TEST_CASE("an assigned vehicle is not offered again on the next tick") {
 
     service.addVehicle(1, 1);
     service.addRequest(100, 100);
-    REQUIRE(service.tick().size() == 1);
+    REQUIRE(service.tick().assignments.size() == 1);
 
     // A second request arrives; the only vehicle is already busy.
     service.addRequest(101, 100);
-    CHECK(service.tick().empty());
+    CHECK(service.tick().assignments.empty());
 
     const auto requests = service.requests();
     const auto second = std::find_if(requests.begin(), requests.end(),
@@ -90,32 +91,50 @@ TEST_CASE("an unmatched request stays pending and is retried on the next tick") 
     service.addVehicle(1, 1);
     service.addRequest(100, 100);
 
-    CHECK(service.tick().empty());
+    CHECK(service.tick().assignments.empty());
     const auto requests = service.requests();
     REQUIRE(requests.size() == 1);
     CHECK(requests[0].status == DispatchService::RequestStatus::Pending);
 
     // Still retried, still unmatched, on a later tick.
-    CHECK(service.tick().empty());
+    CHECK(service.tick().assignments.empty());
 }
 
-TEST_CASE("re-adding a vehicle makes it idle again, e.g. after a trip completes") {
+TEST_CASE("re-adding an idle vehicle relocates it") {
+    const Graph graph = buildLinearGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+
+    service.addVehicle(1, 1);
+    CHECK(service.addVehicle(1, 100) == DispatchService::AddResult::Ok);
+
+    const auto vehicles = service.vehicles();
+    REQUIRE(vehicles.size() == 1);
+    CHECK(vehicles[0].node_id == 100);
+    CHECK(vehicles[0].status == DispatchService::VehicleStatus::Idle);
+}
+
+TEST_CASE("a vehicle mid-trip can't be pulled off its passenger by re-adding it") {
     const Graph graph = buildLinearGraph();
     DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
 
     service.addVehicle(1, 1);
     service.addRequest(100, 100);
-    REQUIRE(service.tick().size() == 1);
+    REQUIRE(service.tick().assignments.size() == 1); // vehicle 1 now Assigned to request 100
 
-    service.addVehicle(1, 1); // trip complete, vehicle redeployed
+    CHECK(service.addVehicle(1, 1) == DispatchService::AddResult::VehicleBusy);
+
+    // Untouched: still working the same trip, not reset to Idle.
     const auto vehicles = service.vehicles();
     REQUIRE(vehicles.size() == 1);
-    CHECK(vehicles[0].status == DispatchService::VehicleStatus::Idle);
+    CHECK(vehicles[0].status == DispatchService::VehicleStatus::Assigned);
+    CHECK(vehicles[0].assigned_request_id == 100);
 
+    // A second vehicle is still free to take a different request.
+    service.addVehicle(2, 1);
     service.addRequest(101, 100);
-    const auto assignments = service.tick();
+    const auto assignments = service.tick().assignments;
     REQUIRE(assignments.size() == 1);
-    CHECK(assignments[0].vehicle_id == 1);
+    CHECK(assignments[0].vehicle_id == 2);
     CHECK(assignments[0].request_id == 101);
 }
 
@@ -124,7 +143,95 @@ TEST_CASE("tick with no pending requests is a no-op") {
     DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
     service.addVehicle(1, 1);
 
-    CHECK(service.tick().empty());
+    CHECK(service.tick().assignments.empty());
+}
+
+TEST_CASE("a full trip advances Assigned -> Boarding -> PickedUp -> completed, freeing the vehicle") {
+    const Graph graph = buildLinearGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+
+    service.addVehicle(1, 1);
+    service.addRequest(100, 100);
+
+    const auto assignResult = service.tick(/*elapsed_s=*/0.0);
+    REQUIRE(assignResult.assignments.size() == 1);
+    CHECK(assignResult.pickups.empty());
+    CHECK(assignResult.completions.empty());
+
+    const double pickupEtaS = assignResult.assignments[0].eta_s;
+    const auto requestsBeforePickup = service.requests();
+    REQUIRE(requestsBeforePickup.size() == 1);
+    const double dropoffEtaS = requestsBeforePickup[0].dropoff_eta_s;
+    const std::uint64_t destinationNodeId = requestsBeforePickup[0].destination_node_id;
+
+    const auto vehiclesAssigned = service.vehicles();
+    REQUIRE(vehiclesAssigned.size() == 1);
+    REQUIRE_FALSE(vehiclesAssigned[0].leg_path_node_ids.empty());
+    CHECK(vehiclesAssigned[0].leg_path_node_ids.front() == 1); // vehicle's own node
+    CHECK(vehiclesAssigned[0].leg_path_node_ids.back() == 100); // pickup
+
+    // Vehicle arrives and starts boarding — no pickup event yet.
+    const auto arriveResult = service.tick(pickupEtaS);
+    CHECK(arriveResult.assignments.empty());
+    CHECK(arriveResult.pickups.empty());
+    CHECK(arriveResult.completions.empty());
+
+    const auto vehiclesBoarding = service.vehicles();
+    REQUIRE(vehiclesBoarding.size() == 1);
+    CHECK(vehiclesBoarding[0].status == DispatchService::VehicleStatus::Boarding);
+    CHECK(vehiclesBoarding[0].node_id == 100); // physically at pickup
+    CHECK(vehiclesBoarding[0].leg_path_node_ids.empty()); // stationary, nothing to animate
+
+    const auto requestsBoarding = service.requests();
+    REQUIRE(requestsBoarding.size() == 1);
+    CHECK(requestsBoarding[0].status == DispatchService::RequestStatus::Assigned);
+
+    // A large elapsed_s guarantees crossing the boarding dwell without knowing its exact duration.
+    const auto pickupResult = service.tick(/*elapsed_s=*/100000.0);
+    CHECK(pickupResult.assignments.empty());
+    REQUIRE(pickupResult.pickups.size() == 1);
+    CHECK(pickupResult.pickups[0].vehicle_id == 1);
+    CHECK(pickupResult.pickups[0].request_id == 100);
+    CHECK(pickupResult.completions.empty());
+
+    const auto vehiclesOnTrip = service.vehicles();
+    REQUIRE(vehiclesOnTrip.size() == 1);
+    CHECK(vehiclesOnTrip[0].status == DispatchService::VehicleStatus::OnTrip);
+    CHECK(vehiclesOnTrip[0].eta_s == doctest::Approx(dropoffEtaS));
+    REQUIRE_FALSE(vehiclesOnTrip[0].leg_path_node_ids.empty());
+    CHECK(vehiclesOnTrip[0].leg_path_node_ids.front() == 100); // pickup
+    CHECK(vehiclesOnTrip[0].leg_path_node_ids.back() == destinationNodeId);
+
+    const auto requestsPickedUp = service.requests();
+    REQUIRE(requestsPickedUp.size() == 1);
+    CHECK(requestsPickedUp[0].status == DispatchService::RequestStatus::PickedUp);
+
+    // Advance to dropoff: trip completes, request disappears, vehicle is idle again.
+    const auto completeResult = service.tick(dropoffEtaS);
+    CHECK(completeResult.assignments.empty());
+    CHECK(completeResult.pickups.empty());
+    REQUIRE(completeResult.completions.size() == 1);
+    CHECK(completeResult.completions[0].vehicle_id == 1);
+    CHECK(completeResult.completions[0].request_id == 100);
+    CHECK(completeResult.completions[0].distance_m >= 0.0);
+
+    CHECK(service.requests().empty());
+    const auto vehiclesIdle = service.vehicles();
+    REQUIRE(vehiclesIdle.size() == 1);
+    CHECK(vehiclesIdle[0].status == DispatchService::VehicleStatus::Idle);
+    CHECK(vehiclesIdle[0].leg_path_node_ids.empty());
+}
+
+TEST_CASE("addRequest picks a destination distinct from the pickup node") {
+    const Graph graph = buildLinearGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+
+    service.addRequest(100, 100);
+    const auto requests = service.requests();
+    REQUIRE(requests.size() == 1);
+    CHECK(requests[0].destination_node_id != requests[0].node_id);
+    CHECK(requests[0].distance_m >= 0.0);
+    CHECK(requests[0].dropoff_eta_s >= 0.0);
 }
 
 TEST_CASE("nearestNode snaps a coordinate to the closest graph node") {

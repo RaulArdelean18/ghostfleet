@@ -2,10 +2,25 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
+
+#include "dijkstra.h"
 
 namespace ghostfleet {
 
 namespace {
+
+constexpr double kEarthRadiusM = 6371000.0;
+constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+
+constexpr double kFallbackSpeedMps = 8.3; // ~30 km/h, for an unreachable destination fallback
+
+constexpr int kDestinationPickAttempts = 20;
+
+constexpr double kBoardingDwellS = 3.0; // pickup dwell before departing; request stays visible until then
+
+constexpr double kMaxDestinationRadiusM = 8000.0; // ~8 km, keeps generated trips in-city
+constexpr std::size_t kDestinationPoolCap = 2000;
 
 // Distance in meters from point q to segment [a, b], in the projected local plane.
 double pointSegmentDistanceM(std::pair<double, double> q, std::pair<double, double> a,
@@ -24,20 +39,97 @@ double pointSegmentDistanceM(std::pair<double, double> q, std::pair<double, doub
     return std::hypot(q.first - px, q.second - py);
 }
 
+double haversineM(double lat1, double lon1, double lat2, double lon2) {
+    const double dLat = (lat2 - lat1) * kDegToRad;
+    const double dLon = (lon2 - lon1) * kDegToRad;
+    const double a = std::sin(dLat / 2) * std::sin(dLat / 2) +
+                      std::cos(lat1 * kDegToRad) * std::cos(lat2 * kDegToRad) *
+                          std::sin(dLon / 2) * std::sin(dLon / 2);
+    return 2 * kEarthRadiusM * std::asin(std::sqrt(a));
+}
+
+// Sums edge length_m along a path (a node id sequence from Dijkstra::pathTo).
+double pathDistanceM(const Graph &graph, const std::vector<std::uint64_t> &path) {
+    double total = 0.0;
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+        for (const auto &edge : graph.neighbors(path[i])) {
+            if (edge.to == path[i + 1]) {
+                total += edge.length_m;
+                break;
+            }
+        }
+    }
+    return total;
+}
+
 } // namespace
 
 DispatchService::DispatchService(const Graph &graph, double cell_size_m,
                                  std::size_t match_k)
     : RoadGraph(graph), Pipeline(graph, cell_size_m), MatchK(match_k),
-      NodeIndex(cell_size_m) {
+      NodeIndex(cell_size_m), NodeCount(graph.nodeCount()), Rng(std::random_device{}()) {
     for (const auto &[id, node] : graph.nodes())
         NodeIndex.insert(id, node.lat, node.lon);
+}
+
+DispatchService::DestinationPick
+DispatchService::pickDestination(std::uint64_t pickup_node_id) {
+    const Node &origin = RoadGraph.node(pickup_node_id);
+
+    const std::size_t poolCap = std::min(kDestinationPoolCap, NodeCount);
+    const auto nearby = NodeIndex.kNearest(origin.lat, origin.lon, poolCap);
+
+    // Ascending by distance, so this is just a prefix of `nearby`.
+    std::vector<std::uint64_t> candidates;
+    for (const auto &neighbor : nearby) {
+        if (neighbor.id == pickup_node_id)
+            continue;
+        if (neighbor.distance_m > kMaxDestinationRadiusM)
+            break;
+        candidates.push_back(neighbor.id);
+    }
+    // Nothing in radius (edge of the loaded map): fall back to the nearest node at all.
+    if (candidates.empty()) {
+        for (const auto &neighbor : nearby) {
+            if (neighbor.id != pickup_node_id) {
+                candidates.push_back(neighbor.id);
+                break;
+            }
+        }
+    }
+
+    Dijkstra dijkstra(RoadGraph);
+    dijkstra.run(pickup_node_id);
+
+    std::uint64_t candidate = pickup_node_id;
+    if (!candidates.empty()) {
+        std::uniform_int_distribution<std::size_t> dist(0, candidates.size() - 1);
+        for (int attempt = 0; attempt < kDestinationPickAttempts; ++attempt) {
+            candidate = candidates[dist(Rng)];
+            if (dijkstra.reached(candidate)) {
+                auto path = dijkstra.pathTo(candidate);
+                const double distanceM = pathDistanceM(RoadGraph, path);
+                const double etaS = dijkstra.distanceTo(candidate);
+                return {candidate, distanceM, etaS, std::move(path)};
+            }
+        }
+    }
+
+    // No reachable candidate: estimate via straight-line distance and a straight two-point path.
+    const Node &dest = RoadGraph.node(candidate);
+    const double straightLineM = haversineM(origin.lat, origin.lon, dest.lat, dest.lon);
+    return {candidate, straightLineM, straightLineM / kFallbackSpeedMps,
+            {pickup_node_id, candidate}};
 }
 
 DispatchService::AddResult
 DispatchService::addVehicle(std::uint64_t vehicle_id, std::uint64_t node_id) {
     if (!RoadGraph.hasNode(node_id))
         return AddResult::UnknownNode;
+
+    const auto existing = Vehicles.find(vehicle_id);
+    if (existing != Vehicles.end() and existing->second.status != VehicleStatus::Idle)
+        return AddResult::VehicleBusy;
 
     Pipeline.addVehicle(vehicle_id, node_id);
     Vehicles[vehicle_id] = VehicleState{vehicle_id, node_id, VehicleStatus::Idle};
@@ -49,40 +141,110 @@ DispatchService::addRequest(std::uint64_t request_id, std::uint64_t node_id) {
     if (!RoadGraph.hasNode(node_id))
         return AddResult::UnknownNode;
 
-    Requests[request_id] = RequestState{request_id, node_id, RequestStatus::Pending};
+    const DestinationPick destination = pickDestination(node_id);
+
+    RequestState request{request_id, node_id, RequestStatus::Pending};
+    request.destination_node_id = destination.node_id;
+    request.distance_m = destination.distance_m;
+    request.dropoff_eta_s = destination.eta_s;
+    request.destination_path_node_ids = destination.path_node_ids;
+    Requests[request_id] = request;
     return AddResult::Ok;
 }
 
-std::vector<DispatchService::TickAssignment> DispatchService::tick() {
+DispatchService::TickResult DispatchService::tick(std::optional<double> elapsed_s_override) {
+    double elapsed_s = 0.0;
+    if (elapsed_s_override.has_value()) {
+        elapsed_s = *elapsed_s_override;
+    } else {
+        const auto now = std::chrono::steady_clock::now();
+        if (HasTicked)
+            elapsed_s = std::chrono::duration<double>(now - LastTickTime).count();
+        LastTickTime = now;
+        HasTicked = true;
+    }
+
+    TickResult result;
+
+    // Advance in-progress trips first, so a vehicle freed up this tick can be re-matched below.
+    for (auto &[id, vehicle] : Vehicles) {
+        if (vehicle.status == VehicleStatus::Idle)
+            continue;
+
+        vehicle.remaining_s -= elapsed_s;
+        if (vehicle.remaining_s > 0.0)
+            continue;
+
+        auto &request = Requests.at(vehicle.assigned_request_id);
+        if (vehicle.status == VehicleStatus::Assigned) {
+            // Arrived at pickup: dwell before departing; request stays Assigned until then.
+            vehicle.node_id = request.node_id;
+            vehicle.status = VehicleStatus::Boarding;
+            vehicle.remaining_s = kBoardingDwellS;
+            vehicle.eta_s = kBoardingDwellS;
+            vehicle.leg_path_node_ids.clear();
+        } else if (vehicle.status == VehicleStatus::Boarding) {
+            vehicle.status = VehicleStatus::OnTrip;
+            vehicle.remaining_s = request.dropoff_eta_s;
+            vehicle.eta_s = request.dropoff_eta_s; // now the current (dropoff) leg's total
+            vehicle.leg_path_node_ids = request.destination_path_node_ids;
+
+            request.status = RequestStatus::PickedUp;
+
+            result.pickups.push_back({vehicle.vehicle_id, request.request_id, request.dropoff_eta_s});
+        } else { // OnTrip -> arrived at destination
+            const std::uint64_t requestId = request.request_id;
+            const double distanceM = request.distance_m;
+
+            vehicle.node_id = request.destination_node_id;
+            vehicle.status = VehicleStatus::Idle;
+            vehicle.assigned_request_id = 0;
+            vehicle.eta_s = 0.0;
+            vehicle.remaining_s = 0.0;
+            vehicle.leg_path_node_ids.clear();
+            Pipeline.addVehicle(vehicle.vehicle_id, vehicle.node_id); // idle again
+
+            Requests.erase(requestId);
+            result.completions.push_back({vehicle.vehicle_id, requestId, distanceM});
+        }
+    }
+
     std::vector<MatchingPipeline::Request> pending;
     for (const auto &[id, request] : Requests) {
         if (request.status == RequestStatus::Pending)
             pending.push_back({id, request.node_id});
     }
 
-    std::vector<TickAssignment> results;
     if (pending.empty())
-        return results;
+        return result;
 
     const auto assignments = Pipeline.match(pending, MatchK);
-    results.reserve(assignments.size());
+    result.assignments.reserve(assignments.size());
     for (const auto &assignment : assignments) {
         auto &vehicle = Vehicles.at(assignment.vehicle_id);
+        auto &request = Requests.at(assignment.request_id);
+
+        Dijkstra pickupRoute(RoadGraph);
+        pickupRoute.run(vehicle.node_id);
+
         vehicle.status = VehicleStatus::Assigned;
         vehicle.assigned_request_id = assignment.request_id;
         vehicle.eta_s = assignment.eta_s;
+        vehicle.remaining_s = assignment.eta_s;
+        vehicle.leg_path_node_ids = pickupRoute.reached(request.node_id)
+                                        ? pickupRoute.pathTo(request.node_id)
+                                        : std::vector<std::uint64_t>{vehicle.node_id, request.node_id};
 
-        auto &request = Requests.at(assignment.request_id);
         request.status = RequestStatus::Assigned;
         request.assigned_vehicle_id = assignment.vehicle_id;
         request.eta_s = assignment.eta_s;
 
         Pipeline.removeVehicle(assignment.vehicle_id); // no longer idle
 
-        results.push_back({assignment.vehicle_id, assignment.request_id, assignment.eta_s});
+        result.assignments.push_back({assignment.vehicle_id, assignment.request_id, assignment.eta_s});
     }
 
-    return results;
+    return result;
 }
 
 std::vector<DispatchService::VehicleState> DispatchService::vehicles() const {
