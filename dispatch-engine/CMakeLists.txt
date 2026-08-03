@@ -52,6 +52,7 @@ add_library(dispatch_core STATIC
     src/astar_alt.cpp
     src/grid_index.cpp
     src/kd_tree.cpp
+    src/min_cost_flow.cpp
 )
 target_include_directories(dispatch_core PUBLIC include)
 target_link_libraries(dispatch_core PUBLIC pugixml::pugixml)
@@ -110,6 +111,7 @@ add_executable(dispatch_engine_tests
     tests/test_astar_alt.cpp
     tests/test_grid_index.cpp
     tests/test_kd_tree.cpp
+    tests/test_min_cost_flow.cpp
 )
 target_link_libraries(dispatch_engine_tests PRIVATE dispatch_core doctest::doctest)
 
