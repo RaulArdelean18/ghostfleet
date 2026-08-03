@@ -5,17 +5,25 @@ from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel
 
 from .dispatch_client import DispatchEngineClient, DispatchEngineError
+from .tick_loop import TickLoop
 
 _dispatch_client = DispatchEngineClient()
+_tick_loop = TickLoop(_dispatch_client)
 
 
 def get_dispatch_client() -> DispatchEngineClient:
     return _dispatch_client
 
 
+def get_tick_loop() -> TickLoop:
+    return _tick_loop
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    _tick_loop.start()
     yield
+    await _tick_loop.stop()
     await _dispatch_client.aclose()
 
 
@@ -59,6 +67,11 @@ async def tick(client: DispatchEngineClient = Depends(get_dispatch_client)) -> d
 @app.get("/state")
 async def state(client: DispatchEngineClient = Depends(get_dispatch_client)) -> dict:
     return await _forward(client.state())
+
+
+@app.get("/tick/status")
+async def tick_status(loop: TickLoop = Depends(get_tick_loop)) -> dict:
+    return loop.snapshot()
 
 
 async def _forward(call) -> dict:

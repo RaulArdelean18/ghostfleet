@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
 from app.dispatch_client import DispatchEngineError
-from app.main import app, get_dispatch_client
+from app.main import app, get_dispatch_client, get_tick_loop
 
 
 class FakeDispatchClient:
@@ -69,3 +69,21 @@ def test_dispatch_engine_error_propagates_as_http_error():
     response = client.post("/vehicle", json={"vehicle_id": 1, "node_id": 999})
     assert response.status_code == 400
     assert response.json()["detail"] == "unknown node_id"
+
+
+def test_tick_status_returns_loop_snapshot():
+    fake_client, _ = make_client()
+    snapshot = {"running": True, "interval_s": 2.0, "tick_count": 3, "last_tick_at": 123.0,
+                "last_result": {"assignments": []}, "last_error": None}
+    app.dependency_overrides[get_tick_loop] = lambda: _FakeTickLoop(snapshot)
+    response = fake_client.get("/tick/status")
+    assert response.status_code == 200
+    assert response.json() == snapshot
+
+
+class _FakeTickLoop:
+    def __init__(self, snapshot: dict):
+        self._snapshot = snapshot
+
+    def snapshot(self) -> dict:
+        return self._snapshot
