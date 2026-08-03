@@ -16,7 +16,8 @@ class ConnectionManager:
 
     async def broadcast(self, message: dict) -> None:
         dead = []
-        for websocket in self._connections:
+        # Snapshot: a concurrent connect() would otherwise mutate this set mid-iteration.
+        for websocket in list(self._connections):
             try:
                 await websocket.send_json(message)
             except Exception:

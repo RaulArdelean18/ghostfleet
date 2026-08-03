@@ -16,6 +16,9 @@ class FakeClient:
             raise self.fail_with
         return self.tick_response
 
+    async def state(self):
+        return {"vehicles": [], "requests": []}
+
 
 class FakeTripStore:
     def __init__(self):
@@ -87,6 +90,21 @@ def test_a_failed_tick_does_not_kill_the_loop():
     assert fake.calls >= 2
     assert loop.last_error == "dispatch engine unreachable"
     assert loop.last_result is None
+
+
+def test_an_unexpected_exception_does_not_kill_the_loop():
+    # Regression test: a non-DispatchEngineError used to escape _tick_once and silently kill the loop.
+    fake = FakeClient()
+
+    async def broken_on_tick(state):
+        raise RuntimeError("boom")
+
+    loop = TickLoop(fake, interval_s=0.01, on_tick=broken_on_tick)
+
+    asyncio.run(_run_for(loop, 0.05))
+
+    assert fake.calls >= 2
+    assert loop.last_error == "boom"
 
 
 def test_snapshot_reports_loop_state():

@@ -81,5 +81,9 @@ class TickLoop:
         except DispatchEngineError as exc:
             logger.warning("tick failed: %s", exc.detail)
             self.last_error = exc.detail
+        except Exception as exc:
+            # Anything else (e.g. a broadcast callback raising) must not kill the background task either.
+            logger.exception("tick failed unexpectedly")
+            self.last_error = str(exc)
         self.tick_count += 1
         self.last_tick_at = time.time()
