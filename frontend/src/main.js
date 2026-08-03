@@ -18,8 +18,26 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000
 const MAX_SNAP_DISTANCE_M = 25;
 
 const VEHICLE_COLOR = "#2563eb";
+const ON_TRIP_COLOR = "#eab308"; // vehicle carrying a passenger, en route to drop them off
 const REQUEST_COLOR = "#f97316";
 const ASSIGNED_COLOR = "#16a34a";
+const DESTINATION_COLOR = "#ec4899";
+
+// idle/assigned/boarding stay VEHICLE_COLOR; only on_trip (passenger aboard) turns yellow.
+const VEHICLE_COLOR_EXPRESSION = [
+  "case",
+  ["==", ["get", "status"], "on_trip"],
+  ON_TRIP_COLOR,
+  VEHICLE_COLOR,
+];
+
+// True for a vehicle or request actively attached to a trip (not idle/pending/picked_up).
+const ACTIVE_STATUS_EXPRESSION = [
+  "any",
+  ["==", ["get", "status"], "assigned"],
+  ["==", ["get", "status"], "boarding"],
+  ["==", ["get", "status"], "on_trip"],
+];
 
 // Circle layers (not DOM markers) so points actually scale with zoom instead of
 // staying a fixed pixel size regardless of how far out the map is.
@@ -45,21 +63,21 @@ function addPointLayer(id, color) {
     paint: {
       "circle-radius": CIRCLE_RADIUS,
       "circle-color": color,
-      "circle-stroke-color": ["case", ["==", ["get", "status"], "assigned"], ASSIGNED_COLOR, "#ffffff"],
-      "circle-stroke-width": ["case", ["==", ["get", "status"], "assigned"], 3, 1.5],
+      "circle-stroke-color": ["case", ACTIVE_STATUS_EXPRESSION, ASSIGNED_COLOR, "#ffffff"],
+      "circle-stroke-width": ["case", ACTIVE_STATUS_EXPRESSION, 3, 1.5],
     },
   });
 }
 
 map.on("load", () => {
-  map.addSource("assignments", {
+  map.addSource("routes", {
     type: "geojson",
     data: { type: "FeatureCollection", features: [] },
   });
   map.addLayer({
-    id: "assignments-line",
+    id: "routes-line",
     type: "line",
-    source: "assignments",
+    source: "routes",
     paint: {
       "line-color": ASSIGNED_COLOR,
       "line-width": 2,
@@ -67,13 +85,30 @@ map.on("load", () => {
     },
   });
 
-  addPointLayer("vehicles", VEHICLE_COLOR);
+  addPointLayer("vehicles", VEHICLE_COLOR_EXPRESSION);
   addPointLayer("requests", REQUEST_COLOR);
+
+  map.addSource("destination", {
+    type: "geojson",
+    data: { type: "FeatureCollection", features: [] },
+  });
+  map.addLayer({
+    id: "destination-circle",
+    type: "circle",
+    source: "destination",
+    paint: {
+      "circle-radius": CIRCLE_RADIUS,
+      "circle-color": DESTINATION_COLOR,
+      "circle-stroke-color": "#ffffff",
+      "circle-stroke-width": 1.5,
+    },
+  });
 
   // flush any state that arrived over /ws before the style finished loading
   renderVehicles();
   renderRequests();
-  updateAssignmentLines();
+  renderRoutes();
+  renderDestination();
 });
 
 const addVehicleBtn = document.getElementById("add-vehicle-btn");
@@ -111,53 +146,127 @@ async function fetchJson(path, { method = "GET", body } = {}) {
   return response.json();
 }
 
-// vehicle_id / request_id -> { lat, lon, status, requestId? }. lat/lon here is the
-// *display* position: for entities this client placed, it's pinned to the exact
-// click point and never overwritten by the road-snapped node position the server
-// tracks internally (that snap is only ever a few meters, but visibly not the same
-// spot the user clicked) — so a click always shows the dot exactly where it landed.
+// vehicle_id -> { restingLon, restingLat, hasEverMoved, status, requestId, legPath, ... } — see vehiclePosition().
 const vehicleState = new Map();
+// request_id -> { lat, lon, status }, pinned to the click point.
 const requestState = new Map();
 
-function toFeatureCollection(stateMap, idKey) {
-  return {
-    type: "FeatureCollection",
-    features: [...stateMap.entries()].map(([id, entry]) => ({
-      type: "Feature",
-      geometry: { type: "Point", coordinates: [entry.lon, entry.lat] },
-      properties: { [idKey]: id, status: entry.status },
-    })),
-  };
+function haversineM([lon1, lat1], [lon2, lat2]) {
+  const kEarthRadiusM = 6371000;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * kEarthRadiusM * Math.asin(Math.sqrt(a));
+}
+
+function cumulativeLengths(path) {
+  const cumulative = [0];
+  for (let i = 1; i < path.length; i++) {
+    cumulative.push(cumulative[i - 1] + haversineM(path[i - 1], path[i]));
+  }
+  return cumulative;
+}
+
+// Point along `path` at `fraction` (0..1) of its total arc length.
+function pointAtFraction(path, cumulative, fraction) {
+  const totalLength = cumulative[cumulative.length - 1];
+  if (path.length < 2 || totalLength === 0) return path[path.length - 1];
+
+  const targetDist = fraction * totalLength;
+  let i = 1;
+  while (i < cumulative.length - 1 && cumulative[i] < targetDist) i++;
+
+  const segStart = cumulative[i - 1];
+  const segEnd = cumulative[i];
+  const t = segEnd > segStart ? (targetDist - segStart) / (segEnd - segStart) : 0;
+  const [lon1, lat1] = path[i - 1];
+  const [lon2, lat2] = path[i];
+  return [lon1 + (lon2 - lon1) * t, lat1 + (lat2 - lat1) * t];
+}
+
+// Interpolated along the route while mid-leg (extrapolated past the last server update), else resting.
+function vehiclePosition(vehicle) {
+  if (vehicle.status !== "idle" && vehicle.legPath && vehicle.legPath.length >= 2) {
+    const elapsedS = (performance.now() - vehicle.legReceivedAt) / 1000;
+    const remainingS = Math.max(0, vehicle.legRemainingS - elapsedS);
+    const fraction =
+      vehicle.legTotalS > 0 ? Math.min(1, Math.max(0, 1 - remainingS / vehicle.legTotalS)) : 1;
+    const [lon, lat] = pointAtFraction(vehicle.legPath, vehicle.legCumulative, fraction);
+    return { lon, lat };
+  }
+  return { lon: vehicle.restingLon, lat: vehicle.restingLat };
 }
 
 function renderVehicles() {
   const source = map.getSource("vehicles");
-  if (source) source.setData(toFeatureCollection(vehicleState, "vehicle_id"));
+  if (!source) return;
+  const features = [...vehicleState.entries()].map(([id, vehicle]) => {
+    const { lon, lat } = vehiclePosition(vehicle);
+    return {
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [lon, lat] },
+      properties: { vehicle_id: id, status: vehicle.status },
+    };
+  });
+  source.setData({ type: "FeatureCollection", features });
 }
 
 function renderRequests() {
   const source = map.getSource("requests");
-  if (source) source.setData(toFeatureCollection(requestState, "request_id"));
+  if (!source) return;
+  // Once picked up, the passenger's in the car — the marker disappears.
+  const features = [...requestState.entries()]
+    .filter(([, request]) => request.status !== "picked_up")
+    .map(([id, request]) => ({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [request.lon, request.lat] },
+      properties: { request_id: id, status: request.status },
+    }));
+  source.setData({ type: "FeatureCollection", features });
 }
 
-function updateAssignmentLines() {
-  const source = map.getSource("assignments");
-  if (!source) return; // map style hasn't finished loading yet
+// vehicle_id whose route line is shown, or null; clicking its car or request picks it.
+let selectedVehicleId = null;
+
+function vehicleServingRequest(requestId) {
+  for (const [id, vehicle] of vehicleState.entries()) {
+    if (vehicle.requestId === requestId) return id;
+  }
+  return null;
+}
+
+// Draws the selected vehicle's actual road route (not a straight line).
+function renderRoutes() {
+  const source = map.getSource("routes");
+  if (!source) return;
 
   const features = [];
-  for (const vehicle of vehicleState.values()) {
-    if (vehicle.status !== "assigned") continue;
-    const request = requestState.get(vehicle.requestId);
-    if (!request) continue;
+  const vehicle = selectedVehicleId != null ? vehicleState.get(selectedVehicleId) : null;
+  if (vehicle && vehicle.status !== "idle" && vehicle.legPath && vehicle.legPath.length >= 2) {
     features.push({
       type: "Feature",
-      geometry: {
-        type: "LineString",
-        coordinates: [
-          [vehicle.lon, vehicle.lat],
-          [request.lon, request.lat],
-        ],
-      },
+      geometry: { type: "LineString", coordinates: vehicle.legPath },
+      properties: {},
+    });
+  }
+  source.setData({ type: "FeatureCollection", features });
+}
+
+// Selected vehicle's destination as a pink dot while on_trip — just the last point of its own route.
+function renderDestination() {
+  const source = map.getSource("destination");
+  if (!source) return;
+
+  const features = [];
+  const vehicle = selectedVehicleId != null ? vehicleState.get(selectedVehicleId) : null;
+  if (vehicle && vehicle.status === "on_trip" && vehicle.legPath?.length) {
+    const [lon, lat] = vehicle.legPath[vehicle.legPath.length - 1];
+    features.push({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [lon, lat] },
       properties: {},
     });
   }
@@ -169,11 +278,26 @@ function applyState(state) {
   for (const vehicle of state.vehicles ?? []) {
     seenVehicleIds.add(vehicle.vehicle_id);
     const existing = vehicleState.get(vehicle.vehicle_id);
+    const hasEverMoved = Boolean(existing?.hasEverMoved) || vehicle.status !== "idle";
+
+    // Keep the click pin until the vehicle's first move, then trust the server's position.
+    const restingLon =
+      vehicle.status === "idle" && !hasEverMoved && existing ? existing.restingLon : vehicle.lon;
+    const restingLat =
+      vehicle.status === "idle" && !hasEverMoved && existing ? existing.restingLat : vehicle.lat;
+
+    const legPath = vehicle.leg_path?.length ? vehicle.leg_path : null;
     vehicleState.set(vehicle.vehicle_id, {
-      lat: existing ? existing.lat : vehicle.lat,
-      lon: existing ? existing.lon : vehicle.lon,
+      restingLon,
+      restingLat,
+      hasEverMoved,
       status: vehicle.status,
       requestId: vehicle.request_id,
+      legPath,
+      legCumulative: legPath ? cumulativeLengths(legPath) : null,
+      legTotalS: vehicle.eta_s ?? 0,
+      legRemainingS: vehicle.remaining_s ?? 0,
+      legReceivedAt: performance.now(),
     });
   }
   for (const id of vehicleState.keys()) {
@@ -194,9 +318,9 @@ function applyState(state) {
     if (!seenRequestIds.has(id)) requestState.delete(id);
   }
 
-  renderVehicles();
   renderRequests();
-  updateAssignmentLines();
+  renderRoutes();
+  renderDestination();
 }
 
 function connectStateSocket() {
@@ -214,8 +338,36 @@ function connectStateSocket() {
 
 connectStateSocket();
 
+// Redraws vehicles every frame so motion stays smooth between the backend's ~2s ticks.
+function animate() {
+  renderVehicles();
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
 map.on("click", async (event) => {
-  if (!activeMode) return;
+  if (!activeMode) {
+    const hits = map.queryRenderedFeatures(event.point, {
+      layers: ["vehicles-circle", "requests-circle"],
+    });
+
+    let clickedVehicleId = null;
+    if (hits.length > 0) {
+      const hit = hits[0];
+      clickedVehicleId =
+        hit.layer.id === "vehicles-circle"
+          ? hit.properties.vehicle_id
+          : vehicleServingRequest(hit.properties.request_id);
+    }
+
+    selectedVehicleId = clickedVehicleId != null && clickedVehicleId === selectedVehicleId
+      ? null // clicking the same one again deselects
+      : clickedVehicleId;
+    renderRoutes();
+    renderDestination();
+    return;
+  }
+
   const mode = activeMode;
   const { lat, lng } = event.lngLat;
 
@@ -234,7 +386,18 @@ map.on("click", async (event) => {
         method: "POST",
         body: { vehicle_id: vehicleId, node_id: nearest.node_id },
       });
-      vehicleState.set(vehicleId, { lat, lon: lng, status: "idle" });
+      vehicleState.set(vehicleId, {
+        restingLon: lng,
+        restingLat: lat,
+        hasEverMoved: false,
+        status: "idle",
+        requestId: undefined,
+        legPath: null,
+        legCumulative: null,
+        legTotalS: 0,
+        legRemainingS: 0,
+        legReceivedAt: performance.now(),
+      });
       renderVehicles();
     } else {
       const requestId = nextRequestId++;
