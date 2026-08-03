@@ -17,15 +17,64 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000
 // that's actually inside a building or a courtyard.
 const MAX_SNAP_DISTANCE_M = 25;
 
+const VEHICLE_COLOR = "#2563eb";
+const REQUEST_COLOR = "#f97316";
+const ASSIGNED_COLOR = "#16a34a";
+
+// Circle layers (not DOM markers) so points actually scale with zoom instead of
+// staying a fixed pixel size regardless of how far out the map is.
+const CIRCLE_RADIUS = ["interpolate", ["linear"], ["zoom"], 12, 3, 16, 9];
+
 const map = new maplibregl.Map({
   container: "map",
   style: "https://tiles.openfreemap.org/styles/liberty",
   center: CLUJ_NAPOCA_CENTER,
   zoom: 13,
+  minZoom: 12,
   maxBounds: CLUJ_NAPOCA_BOUNDS,
 });
 
 map.addControl(new maplibregl.NavigationControl(), "top-right");
+
+function addPointLayer(id, color) {
+  map.addSource(id, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+  map.addLayer({
+    id: `${id}-circle`,
+    type: "circle",
+    source: id,
+    paint: {
+      "circle-radius": CIRCLE_RADIUS,
+      "circle-color": color,
+      "circle-stroke-color": ["case", ["==", ["get", "status"], "assigned"], ASSIGNED_COLOR, "#ffffff"],
+      "circle-stroke-width": ["case", ["==", ["get", "status"], "assigned"], 3, 1.5],
+    },
+  });
+}
+
+map.on("load", () => {
+  map.addSource("assignments", {
+    type: "geojson",
+    data: { type: "FeatureCollection", features: [] },
+  });
+  map.addLayer({
+    id: "assignments-line",
+    type: "line",
+    source: "assignments",
+    paint: {
+      "line-color": ASSIGNED_COLOR,
+      "line-width": 2,
+      "line-dasharray": [2, 2],
+    },
+  });
+
+  addPointLayer("vehicles", VEHICLE_COLOR);
+  addPointLayer("requests", REQUEST_COLOR);
+
+  // flush any state that arrived over /ws before the style finished loading
+  renderVehicles();
+  renderRequests();
+  updateAssignmentLines();
+});
 
 const addVehicleBtn = document.getElementById("add-vehicle-btn");
 const addRequestBtn = document.getElementById("add-request-btn");
@@ -62,11 +111,108 @@ async function fetchJson(path, { method = "GET", body } = {}) {
   return response.json();
 }
 
-function addMarker(lat, lon, kind) {
-  const el = document.createElement("div");
-  el.className = `marker marker-${kind}`;
-  new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map);
+// vehicle_id / request_id -> { lat, lon, status, requestId? }. lat/lon here is the
+// *display* position: for entities this client placed, it's pinned to the exact
+// click point and never overwritten by the road-snapped node position the server
+// tracks internally (that snap is only ever a few meters, but visibly not the same
+// spot the user clicked) — so a click always shows the dot exactly where it landed.
+const vehicleState = new Map();
+const requestState = new Map();
+
+function toFeatureCollection(stateMap, idKey) {
+  return {
+    type: "FeatureCollection",
+    features: [...stateMap.entries()].map(([id, entry]) => ({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [entry.lon, entry.lat] },
+      properties: { [idKey]: id, status: entry.status },
+    })),
+  };
 }
+
+function renderVehicles() {
+  const source = map.getSource("vehicles");
+  if (source) source.setData(toFeatureCollection(vehicleState, "vehicle_id"));
+}
+
+function renderRequests() {
+  const source = map.getSource("requests");
+  if (source) source.setData(toFeatureCollection(requestState, "request_id"));
+}
+
+function updateAssignmentLines() {
+  const source = map.getSource("assignments");
+  if (!source) return; // map style hasn't finished loading yet
+
+  const features = [];
+  for (const vehicle of vehicleState.values()) {
+    if (vehicle.status !== "assigned") continue;
+    const request = requestState.get(vehicle.requestId);
+    if (!request) continue;
+    features.push({
+      type: "Feature",
+      geometry: {
+        type: "LineString",
+        coordinates: [
+          [vehicle.lon, vehicle.lat],
+          [request.lon, request.lat],
+        ],
+      },
+      properties: {},
+    });
+  }
+  source.setData({ type: "FeatureCollection", features });
+}
+
+function applyState(state) {
+  const seenVehicleIds = new Set();
+  for (const vehicle of state.vehicles ?? []) {
+    seenVehicleIds.add(vehicle.vehicle_id);
+    const existing = vehicleState.get(vehicle.vehicle_id);
+    vehicleState.set(vehicle.vehicle_id, {
+      lat: existing ? existing.lat : vehicle.lat,
+      lon: existing ? existing.lon : vehicle.lon,
+      status: vehicle.status,
+      requestId: vehicle.request_id,
+    });
+  }
+  for (const id of vehicleState.keys()) {
+    if (!seenVehicleIds.has(id)) vehicleState.delete(id);
+  }
+
+  const seenRequestIds = new Set();
+  for (const request of state.requests ?? []) {
+    seenRequestIds.add(request.request_id);
+    const existing = requestState.get(request.request_id);
+    requestState.set(request.request_id, {
+      lat: existing ? existing.lat : request.lat,
+      lon: existing ? existing.lon : request.lon,
+      status: request.status,
+    });
+  }
+  for (const id of requestState.keys()) {
+    if (!seenRequestIds.has(id)) requestState.delete(id);
+  }
+
+  renderVehicles();
+  renderRequests();
+  updateAssignmentLines();
+}
+
+function connectStateSocket() {
+  const socket = new WebSocket(`${API_BASE_URL.replace(/^http/, "ws")}/ws`);
+  socket.addEventListener("message", (event) => {
+    try {
+      applyState(JSON.parse(event.data));
+    } catch (err) {
+      console.error("failed to parse /ws state message", err);
+    }
+  });
+  socket.addEventListener("close", () => setTimeout(connectStateSocket, 1000));
+  socket.addEventListener("error", () => socket.close());
+}
+
+connectStateSocket();
 
 map.on("click", async (event) => {
   if (!activeMode) return;
@@ -83,18 +229,23 @@ map.on("click", async (event) => {
     }
 
     if (mode === "vehicle") {
+      const vehicleId = nextVehicleId++;
       await fetchJson("/vehicle", {
         method: "POST",
-        body: { vehicle_id: nextVehicleId++, node_id: nearest.node_id },
+        body: { vehicle_id: vehicleId, node_id: nearest.node_id },
       });
+      vehicleState.set(vehicleId, { lat, lon: lng, status: "idle" });
+      renderVehicles();
     } else {
+      const requestId = nextRequestId++;
       await fetchJson("/request", {
         method: "POST",
-        body: { request_id: nextRequestId++, node_id: nearest.node_id },
+        body: { request_id: requestId, node_id: nearest.node_id },
       });
+      requestState.set(requestId, { lat, lon: lng, status: "pending" });
+      renderRequests();
     }
 
-    addMarker(lat, lng, mode);
     modeHint.textContent = `Click the map to place a ${mode === "vehicle" ? "car" : "request"}`;
   } catch (err) {
     modeHint.textContent = `Failed to add ${mode}: ${err.message}`;

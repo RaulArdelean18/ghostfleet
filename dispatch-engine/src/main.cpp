@@ -32,9 +32,12 @@ bool requireUint64(const json &body, const std::string &field,
     return true;
 }
 
-json vehicleToJson(const DispatchService::VehicleState &vehicle) {
+json vehicleToJson(const DispatchService::VehicleState &vehicle, const Graph &graph) {
+    const auto &node = graph.node(vehicle.node_id);
     json out{{"vehicle_id", vehicle.vehicle_id},
              {"node_id", vehicle.node_id},
+             {"lat", node.lat},
+             {"lon", node.lon},
              {"status", vehicle.status == DispatchService::VehicleStatus::Idle
                             ? "idle"
                             : "assigned"}};
@@ -45,9 +48,12 @@ json vehicleToJson(const DispatchService::VehicleState &vehicle) {
     return out;
 }
 
-json requestToJson(const DispatchService::RequestState &request) {
+json requestToJson(const DispatchService::RequestState &request, const Graph &graph) {
+    const auto &node = graph.node(request.node_id);
     json out{{"request_id", request.request_id},
              {"node_id", request.node_id},
+             {"lat", node.lat},
+             {"lon", node.lon},
              {"status", request.status == DispatchService::RequestStatus::Pending
                             ? "pending"
                             : "assigned"}};
@@ -168,11 +174,11 @@ int main() {
     server.Get("/state", [&](const httplib::Request &, httplib::Response &res) {
         json vehiclesJson = json::array();
         for (const auto &vehicle : service.vehicles())
-            vehiclesJson.push_back(vehicleToJson(vehicle));
+            vehiclesJson.push_back(vehicleToJson(vehicle, graph));
 
         json requestsJson = json::array();
         for (const auto &request : service.requests())
-            requestsJson.push_back(requestToJson(request));
+            requestsJson.push_back(requestToJson(request, graph));
 
         res.set_content(json{{"vehicles", vehiclesJson}, {"requests", requestsJson}}.dump(),
                          "application/json");

@@ -41,19 +41,3 @@ body,
   font-size: 13px;
   color: #333;
 }
-
-.marker {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 2px solid white;
-  box-shadow: 0 0 3px rgba(0, 0, 0, 0.5);
-}
-
-.marker-vehicle {
-  background: #2563eb;
-}
-
-.marker-request {
-  background: #f97316;
-}

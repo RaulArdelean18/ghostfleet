@@ -2,7 +2,7 @@ import asyncio
 import logging
 import os
 import time
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
 from .dispatch_client import DispatchEngineClient, DispatchEngineError
 
@@ -18,9 +18,15 @@ class TickLoop:
     interval should still be attempted.
     """
 
-    def __init__(self, client: DispatchEngineClient, interval_s: float = TICK_INTERVAL_S):
+    def __init__(
+        self,
+        client: DispatchEngineClient,
+        interval_s: float = TICK_INTERVAL_S,
+        on_tick: Optional[Callable[[dict], Awaitable[None]]] = None,
+    ):
         self._client = client
         self.interval_s = interval_s
+        self._on_tick = on_tick
         self._task: Optional[asyncio.Task] = None
         self.last_result: Optional[dict] = None
         self.last_error: Optional[str] = None
@@ -64,6 +70,9 @@ class TickLoop:
         try:
             self.last_result = await self._client.tick()
             self.last_error = None
+            if self._on_tick is not None:
+                state = await self._client.state()
+                await self._on_tick(state)
         except DispatchEngineError as exc:
             logger.warning("tick failed: %s", exc.detail)
             self.last_error = exc.detail

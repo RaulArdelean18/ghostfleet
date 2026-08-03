@@ -1,15 +1,17 @@
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from .dispatch_client import DispatchEngineClient, DispatchEngineError
 from .tick_loop import TickLoop
+from .ws_manager import ConnectionManager
 
 _dispatch_client = DispatchEngineClient()
-_tick_loop = TickLoop(_dispatch_client)
+_ws_manager = ConnectionManager()
+_tick_loop = TickLoop(_dispatch_client, on_tick=_ws_manager.broadcast)
 
 
 def get_dispatch_client() -> DispatchEngineClient:
@@ -18,6 +20,10 @@ def get_dispatch_client() -> DispatchEngineClient:
 
 def get_tick_loop() -> TickLoop:
     return _tick_loop
+
+
+def get_ws_manager() -> ConnectionManager:
+    return _ws_manager
 
 
 @asynccontextmanager
@@ -87,6 +93,26 @@ async def nearest_node(
 @app.get("/tick/status")
 async def tick_status(loop: TickLoop = Depends(get_tick_loop)) -> dict:
     return loop.snapshot()
+
+
+@app.websocket("/ws")
+async def state_ws(
+    websocket: WebSocket,
+    client: DispatchEngineClient = Depends(get_dispatch_client),
+    manager: ConnectionManager = Depends(get_ws_manager),
+) -> None:
+    await manager.connect(websocket)
+    try:
+        await websocket.send_json(await client.state())
+    except DispatchEngineError:
+        pass
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        manager.disconnect(websocket)
 
 
 async def _forward(call) -> dict:
