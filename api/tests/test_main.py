@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
 from app.dispatch_client import DispatchEngineError
-from app.main import app, get_dispatch_client, get_tick_loop
+from app.main import app, get_dispatch_client, get_tick_loop, get_trip_store
 
 
 class FakeDispatchClient:
@@ -18,7 +18,17 @@ class FakeDispatchClient:
     async def add_request(self, request_id, node_id):
         if self.fail_with:
             raise self.fail_with
-        return {"request_id": request_id, "node_id": node_id, "status": "pending"}
+        return {
+            "request_id": request_id,
+            "node_id": node_id,
+            "lat": 46.77,
+            "lon": 23.59,
+            "destination_node_id": node_id + 1,
+            "destination_lat": 46.78,
+            "destination_lon": 23.60,
+            "distance_m": 500.0,
+            "status": "pending",
+        }
 
     async def tick(self):
         return self.tick_response
@@ -32,9 +42,18 @@ class FakeDispatchClient:
         return {"node_id": 1, "lat": lat, "lon": lon}
 
 
+class FakeTripStore:
+    def __init__(self):
+        self.requested: list[dict] = []
+
+    async def record_requested(self, request: dict) -> None:
+        self.requested.append(request)
+
+
 def make_client() -> tuple[TestClient, FakeDispatchClient]:
     fake = FakeDispatchClient()
     app.dependency_overrides[get_dispatch_client] = lambda: fake
+    app.dependency_overrides[get_trip_store] = lambda: FakeTripStore()
     return TestClient(app), fake
 
 
@@ -46,10 +65,35 @@ def test_add_vehicle_forwards_to_dispatch_engine():
 
 
 def test_add_request_forwards_to_dispatch_engine():
-    client, _ = make_client()
+    client, fake = make_client()
     response = client.post("/request", json={"request_id": 10, "node_id": 200})
     assert response.status_code == 200
-    assert response.json() == {"request_id": 10, "node_id": 200, "status": "pending"}
+    assert response.json() == {
+        "request_id": 10,
+        "node_id": 200,
+        "lat": 46.77,
+        "lon": 23.59,
+        "destination_node_id": 201,
+        "destination_lat": 46.78,
+        "destination_lon": 23.60,
+        "distance_m": 500.0,
+        "status": "pending",
+    }
+
+
+def test_add_request_persists_the_trip():
+    fake = FakeDispatchClient()
+    trip_store = FakeTripStore()
+    app.dependency_overrides[get_dispatch_client] = lambda: fake
+    app.dependency_overrides[get_trip_store] = lambda: trip_store
+    client = TestClient(app)
+
+    response = client.post("/request", json={"request_id": 10, "node_id": 200})
+
+    assert response.status_code == 200
+    assert len(trip_store.requested) == 1
+    assert trip_store.requested[0]["request_id"] == 10
+    assert trip_store.requested[0]["destination_lat"] == 46.78
 
 
 def test_tick_returns_dispatch_engine_assignments():

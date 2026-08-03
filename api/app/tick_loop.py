@@ -5,6 +5,7 @@ import time
 from typing import Awaitable, Callable, Optional
 
 from .dispatch_client import DispatchEngineClient, DispatchEngineError
+from .trip_store import TripStore
 
 logger = logging.getLogger(__name__)
 
@@ -23,10 +24,12 @@ class TickLoop:
         client: DispatchEngineClient,
         interval_s: float = TICK_INTERVAL_S,
         on_tick: Optional[Callable[[dict], Awaitable[None]]] = None,
+        trip_store: Optional[TripStore] = None,
     ):
         self._client = client
         self.interval_s = interval_s
         self._on_tick = on_tick
+        self._trip_store = trip_store
         self._task: Optional[asyncio.Task] = None
         self.last_result: Optional[dict] = None
         self.last_error: Optional[str] = None
@@ -70,6 +73,8 @@ class TickLoop:
         try:
             self.last_result = await self._client.tick()
             self.last_error = None
+            if self._trip_store is not None:
+                await self._trip_store.record_tick_events(self.last_result)
             if self._on_tick is not None:
                 state = await self._client.state()
                 await self._on_tick(state)

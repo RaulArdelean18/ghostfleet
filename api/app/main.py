@@ -7,11 +7,13 @@ from pydantic import BaseModel
 
 from .dispatch_client import DispatchEngineClient, DispatchEngineError
 from .tick_loop import TickLoop
+from .trip_store import TripStore
 from .ws_manager import ConnectionManager
 
 _dispatch_client = DispatchEngineClient()
 _ws_manager = ConnectionManager()
-_tick_loop = TickLoop(_dispatch_client, on_tick=_ws_manager.broadcast)
+_trip_store = TripStore()
+_tick_loop = TickLoop(_dispatch_client, on_tick=_ws_manager.broadcast, trip_store=_trip_store)
 
 
 def get_dispatch_client() -> DispatchEngineClient:
@@ -26,12 +28,18 @@ def get_ws_manager() -> ConnectionManager:
     return _ws_manager
 
 
+def get_trip_store() -> TripStore:
+    return _trip_store
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    await _trip_store.connect()
     _tick_loop.start()
     yield
     await _tick_loop.stop()
     await _dispatch_client.aclose()
+    await _trip_store.close()
 
 
 app = FastAPI(title="ghostfleet-api", lifespan=lifespan)
@@ -68,9 +76,13 @@ async def add_vehicle(
 
 @app.post("/request")
 async def add_request(
-    request: RequestIn, client: DispatchEngineClient = Depends(get_dispatch_client)
+    request: RequestIn,
+    client: DispatchEngineClient = Depends(get_dispatch_client),
+    trip_store: TripStore = Depends(get_trip_store),
 ) -> dict:
-    return await _forward(client.add_request(request.request_id, request.node_id))
+    result = await _forward(client.add_request(request.request_id, request.node_id))
+    await trip_store.record_requested(result)
+    return result
 
 
 @app.post("/tick")

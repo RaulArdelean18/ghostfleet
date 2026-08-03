@@ -17,6 +17,14 @@ class FakeClient:
         return self.tick_response
 
 
+class FakeTripStore:
+    def __init__(self):
+        self.recorded: list[dict] = []
+
+    async def record_tick_events(self, tick_result: dict) -> None:
+        self.recorded.append(tick_result)
+
+
 async def _run_for(loop: TickLoop, seconds: float) -> None:
     loop.start()
     await asyncio.sleep(seconds)
@@ -51,6 +59,22 @@ def test_stop_cancels_the_background_task():
 
     assert not loop.running
     assert fake.calls == calls_after_stop
+
+
+def test_trip_store_records_events_from_each_tick_result():
+    fake = FakeClient()
+    fake.tick_response = {
+        "assignments": [{"vehicle_id": 1, "request_id": 10, "eta_s": 5.0}],
+        "pickups": [],
+        "completions": [],
+    }
+    trip_store = FakeTripStore()
+    loop = TickLoop(fake, interval_s=0.01, trip_store=trip_store)
+
+    asyncio.run(_run_for(loop, 0.03))
+
+    assert len(trip_store.recorded) == fake.calls
+    assert trip_store.recorded[0] == fake.tick_response
 
 
 def test_a_failed_tick_does_not_kill_the_loop():
