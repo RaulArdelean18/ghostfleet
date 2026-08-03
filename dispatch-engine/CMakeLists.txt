@@ -114,6 +114,7 @@ add_executable(dispatch_engine_tests
     tests/test_kd_tree.cpp
     tests/test_min_cost_flow.cpp
     tests/test_matching_pipeline.cpp
+    tests/test_matching_e2e.cpp
 )
 target_link_libraries(dispatch_engine_tests PRIVATE dispatch_core doctest::doctest)
 
