@@ -40,6 +40,14 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(pugixml)
 
+# Header-only JSON lib, used only by main.cpp's HTTP layer.
+FetchContent_Declare(
+    nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG v3.11.3
+)
+FetchContent_MakeAvailable(nlohmann_json)
+
 # Graph / OSM-loading code shared between the dispatch_engine executable
 # and the test binary, so both link the same compiled objects.
 add_library(dispatch_core STATIC
@@ -54,6 +62,7 @@ add_library(dispatch_core STATIC
     src/kd_tree.cpp
     src/min_cost_flow.cpp
     src/matching_pipeline.cpp
+    src/dispatch_service.cpp
 )
 target_include_directories(dispatch_core PUBLIC include)
 target_link_libraries(dispatch_core PUBLIC pugixml::pugixml)
@@ -62,7 +71,7 @@ add_executable(dispatch_engine
     src/main.cpp
 )
 
-target_link_libraries(dispatch_engine PRIVATE dispatch_core httplib::httplib)
+target_link_libraries(dispatch_engine PRIVATE dispatch_core httplib::httplib nlohmann_json::nlohmann_json)
 
 if(WIN32)
     target_link_libraries(dispatch_engine PRIVATE ws2_32)
@@ -115,6 +124,7 @@ add_executable(dispatch_engine_tests
     tests/test_min_cost_flow.cpp
     tests/test_matching_pipeline.cpp
     tests/test_matching_e2e.cpp
+    tests/test_dispatch_service.cpp
 )
 target_link_libraries(dispatch_engine_tests PRIVATE dispatch_core doctest::doctest)
 

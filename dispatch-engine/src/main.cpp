@@ -1,13 +1,151 @@
 #include "httplib.h"
+#include <nlohmann/json.hpp>
 
 #include <cstdlib>
 #include <iostream>
+#include <string>
+
+#include "dispatch_service.h"
+#include "graph.h"
+#include "osm_graph_loader.h"
+
+using json = nlohmann::json;
+using ghostfleet::DispatchService;
+using ghostfleet::Graph;
+using ghostfleet::OsmGraphLoader;
+
+namespace {
+
+void writeError(httplib::Response &res, int status, const std::string &message) {
+    res.status = status;
+    res.set_content(json{{"error", message}}.dump(), "application/json");
+}
+
+// Writes the HTTP error and returns false if the field is missing/wrong type.
+bool requireUint64(const json &body, const std::string &field,
+                    httplib::Response &res, std::uint64_t &out) {
+    if (!body.contains(field) or !body[field].is_number_unsigned()) {
+        writeError(res, 400, "missing or invalid field: " + field);
+        return false;
+    }
+    out = body[field].get<std::uint64_t>();
+    return true;
+}
+
+json vehicleToJson(const DispatchService::VehicleState &vehicle) {
+    json out{{"vehicle_id", vehicle.vehicle_id},
+             {"node_id", vehicle.node_id},
+             {"status", vehicle.status == DispatchService::VehicleStatus::Idle
+                            ? "idle"
+                            : "assigned"}};
+    if (vehicle.status == DispatchService::VehicleStatus::Assigned) {
+        out["request_id"] = vehicle.assigned_request_id;
+        out["eta_s"] = vehicle.eta_s;
+    }
+    return out;
+}
+
+json requestToJson(const DispatchService::RequestState &request) {
+    json out{{"request_id", request.request_id},
+             {"node_id", request.node_id},
+             {"status", request.status == DispatchService::RequestStatus::Pending
+                            ? "pending"
+                            : "assigned"}};
+    if (request.status == DispatchService::RequestStatus::Assigned) {
+        out["vehicle_id"] = request.assigned_vehicle_id;
+        out["eta_s"] = request.eta_s;
+    }
+    return out;
+}
+
+} // namespace
 
 int main() {
+    const char *osm_path_env = std::getenv("DISPATCH_ENGINE_OSM_PATH");
+    const std::string osm_path = osm_path_env ? osm_path_env : "data/cluj-napoca.osm";
+
+    std::cout << "loading road graph from " << osm_path << "..." << std::endl;
+    const Graph graph = OsmGraphLoader::loadFromFile(osm_path);
+    std::cout << "loaded " << graph.nodeCount() << " nodes, "
+              << graph.edgeCount() << " directed edges" << std::endl;
+
+    DispatchService service(graph, /*cell_size_m=*/200.0, /*match_k=*/10);
+
     httplib::Server server;
 
     server.Get("/health", [](const httplib::Request &, httplib::Response &res) {
         res.set_content(R"({"status":"ok","service":"dispatch-engine"})", "application/json");
+    });
+
+    server.Post("/vehicle", [&](const httplib::Request &req, httplib::Response &res) {
+        json body;
+        try {
+            body = json::parse(req.body);
+        } catch (const json::parse_error &) {
+            writeError(res, 400, "invalid JSON body");
+            return;
+        }
+
+        std::uint64_t vehicle_id = 0, node_id = 0;
+        if (!requireUint64(body, "vehicle_id", res, vehicle_id)) return;
+        if (!requireUint64(body, "node_id", res, node_id)) return;
+
+        if (service.addVehicle(vehicle_id, node_id) == DispatchService::AddResult::UnknownNode) {
+            writeError(res, 400, "unknown node_id");
+            return;
+        }
+
+        res.set_content(json{{"vehicle_id", vehicle_id}, {"node_id", node_id}, {"status", "idle"}}.dump(),
+                         "application/json");
+    });
+
+    server.Post("/request", [&](const httplib::Request &req, httplib::Response &res) {
+        json body;
+        try {
+            body = json::parse(req.body);
+        } catch (const json::parse_error &) {
+            writeError(res, 400, "invalid JSON body");
+            return;
+        }
+
+        std::uint64_t request_id = 0, node_id = 0;
+        if (!requireUint64(body, "request_id", res, request_id)) return;
+        if (!requireUint64(body, "node_id", res, node_id)) return;
+
+        if (service.addRequest(request_id, node_id) == DispatchService::AddResult::UnknownNode) {
+            writeError(res, 400, "unknown node_id");
+            return;
+        }
+
+        res.set_content(
+            json{{"request_id", request_id}, {"node_id", node_id}, {"status", "pending"}}.dump(),
+            "application/json");
+    });
+
+    server.Post("/tick", [&](const httplib::Request &, httplib::Response &res) {
+        const auto assignments = service.tick();
+
+        json assignmentsJson = json::array();
+        for (const auto &assignment : assignments) {
+            assignmentsJson.push_back({{"vehicle_id", assignment.vehicle_id},
+                                       {"request_id", assignment.request_id},
+                                       {"eta_s", assignment.eta_s}});
+        }
+
+        res.set_content(json{{"assignments", assignmentsJson}}.dump(), "application/json");
+    });
+
+    server.Get("/state", [&](const httplib::Request &, httplib::Response &res) {
+        json vehiclesJson = json::array();
+        for (const auto &vehicle : service.vehicles())
+            vehiclesJson.push_back(vehicleToJson(vehicle));
+
+        json requestsJson = json::array();
+        for (const auto &request : service.requests())
+            requestsJson.push_back(requestToJson(request));
+
+        res.set_content(json{{"vehicles", vehiclesJson}, {"requests", requestsJson}}.dump(),
+                         "application/json");
     });
 
     const char *port_env = std::getenv("DISPATCH_ENGINE_PORT");
