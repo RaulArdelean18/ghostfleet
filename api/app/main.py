@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from .dispatch_client import DispatchEngineClient, DispatchEngineError
@@ -28,6 +29,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="ghostfleet-api", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 class VehicleIn(BaseModel):
@@ -67,6 +75,13 @@ async def tick(client: DispatchEngineClient = Depends(get_dispatch_client)) -> d
 @app.get("/state")
 async def state(client: DispatchEngineClient = Depends(get_dispatch_client)) -> dict:
     return await _forward(client.state())
+
+
+@app.get("/nearest-node")
+async def nearest_node(
+    lat: float, lon: float, client: DispatchEngineClient = Depends(get_dispatch_client)
+) -> dict:
+    return await _forward(client.nearest_node(lat, lon))
 
 
 @app.get("/tick/status")

@@ -28,6 +28,9 @@ class DispatchEngineClient:
     async def state(self) -> dict:
         return await self._get("/state")
 
+    async def nearest_node(self, lat: float, lon: float) -> dict:
+        return await self._get("/nearest-node", params={"lat": lat, "lon": lon})
+
     async def aclose(self) -> None:
         await self._client.aclose()
 
@@ -38,9 +41,9 @@ class DispatchEngineClient:
             raise DispatchEngineError(502, f"dispatch engine unreachable: {exc}") from exc
         return self._parse(response)
 
-    async def _get(self, path: str) -> dict:
+    async def _get(self, path: str, params: dict | None = None) -> dict:
         try:
-            response = await self._client.get(path)
+            response = await self._client.get(path, params=params)
         except httpx.RequestError as exc:
             raise DispatchEngineError(502, f"dispatch engine unreachable: {exc}") from exc
         return self._parse(response)

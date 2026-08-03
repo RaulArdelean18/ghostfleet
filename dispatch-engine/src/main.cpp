@@ -135,6 +135,36 @@ int main() {
         res.set_content(json{{"assignments", assignmentsJson}}.dump(), "application/json");
     });
 
+    server.Get("/nearest-node", [&](const httplib::Request &req, httplib::Response &res) {
+        if (!req.has_param("lat") or !req.has_param("lon")) {
+            writeError(res, 400, "missing query param: lat and lon are required");
+            return;
+        }
+
+        double lat = 0.0, lon = 0.0;
+        try {
+            lat = std::stod(req.get_param_value("lat"));
+            lon = std::stod(req.get_param_value("lon"));
+        } catch (const std::exception &) {
+            writeError(res, 400, "lat and lon must be numbers");
+            return;
+        }
+
+        const auto nearest = service.nearestNode(lat, lon);
+        if (!nearest.has_value()) {
+            writeError(res, 404, "graph has no nodes");
+            return;
+        }
+
+        const auto &node = graph.node(nearest->node_id);
+        res.set_content(json{{"node_id", nearest->node_id},
+                             {"lat", node.lat},
+                             {"lon", node.lon},
+                             {"distance_m", nearest->distance_m}}
+                             .dump(),
+                         "application/json");
+    });
+
     server.Get("/state", [&](const httplib::Request &, httplib::Response &res) {
         json vehiclesJson = json::array();
         for (const auto &vehicle : service.vehicles())

@@ -20,7 +20,7 @@ std::size_t GridIndex::CellKeyHash::operator()(const CellKey &key) const {
 
 GridIndex::GridIndex(double cell_size_m) : CellSizeM(cell_size_m) {}
 
-std::pair<double, double> GridIndex::project(double lat, double lon) const {
+std::pair<double, double> GridIndex::project(double lat, double lon) {
     const double metersPerDegLon =
         kMetersPerDegLat * std::cos(kReferenceLatDeg * kPi / 180.0);
     return {lon * metersPerDegLon, lat * kMetersPerDegLat};

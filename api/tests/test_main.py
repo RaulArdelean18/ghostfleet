@@ -26,6 +26,11 @@ class FakeDispatchClient:
     async def state(self):
         return self.state_response
 
+    async def nearest_node(self, lat, lon):
+        if self.fail_with:
+            raise self.fail_with
+        return {"node_id": 1, "lat": lat, "lon": lon}
+
 
 def make_client() -> tuple[TestClient, FakeDispatchClient]:
     fake = FakeDispatchClient()
@@ -61,6 +66,13 @@ def test_state_returns_dispatch_engine_state():
     response = client.get("/state")
     assert response.status_code == 200
     assert response.json() == fake.state_response
+
+
+def test_nearest_node_forwards_to_dispatch_engine():
+    client, _ = make_client()
+    response = client.get("/nearest-node", params={"lat": 46.77, "lon": 23.59})
+    assert response.status_code == 200
+    assert response.json() == {"node_id": 1, "lat": 46.77, "lon": 23.59}
 
 
 def test_dispatch_engine_error_propagates_as_http_error():

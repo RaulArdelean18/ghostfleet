@@ -35,6 +35,10 @@ class GridIndex {
         return Positions.find(id) != Positions.end();
     }
 
+    // Local-plane (meters) projection around Cluj-Napoca; exposed so callers can
+    // do their own geometry (e.g. point-to-road-segment distance) in the same frame.
+    static std::pair<double, double> project(double lat, double lon);
+
   private:
     struct CellKey {
         long long x = 0;
@@ -48,7 +52,6 @@ class GridIndex {
     };
     using DistId = std::pair<double, std::uint64_t>; // (distance_m, id)
 
-    std::pair<double, double> project(double lat, double lon) const;
     CellKey cellOf(double x, double y) const;
     void visitCell(const CellKey &key, double qx, double qy, std::size_t k,
                    std::priority_queue<DistId> &heap) const;

@@ -4,6 +4,7 @@
 
 #include "dispatch_service.h"
 #include "graph.h"
+#include "grid_index.h"
 
 using ghostfleet::DispatchService;
 using ghostfleet::Graph;
@@ -124,4 +125,47 @@ TEST_CASE("tick with no pending requests is a no-op") {
     service.addVehicle(1, 1);
 
     CHECK(service.tick().empty());
+}
+
+TEST_CASE("nearestNode snaps a coordinate to the closest graph node") {
+    Graph graph;
+    graph.addNode(1, 46.770, 23.590);
+    graph.addNode(2, 46.780, 23.600);
+    graph.addNode(3, 46.760, 23.580);
+    DispatchService service(graph, /*cell_size_m=*/200.0, /*match_k=*/5);
+
+    const auto nearest = service.nearestNode(46.7701, 23.5901);
+    REQUIRE(nearest.has_value());
+    CHECK(nearest->node_id == 1);
+    CHECK(nearest->distance_m > 0.0);
+}
+
+TEST_CASE("nearestNode returns nullopt for an empty graph") {
+    const Graph graph;
+    DispatchService service(graph, /*cell_size_m=*/200.0, /*match_k=*/5);
+
+    CHECK_FALSE(service.nearestNode(46.77, 23.59).has_value());
+}
+
+TEST_CASE("nearestNode measures distance to the nearest road segment, not the nearest intersection") {
+    Graph graph;
+    // A ~200m east-west street; like real OSM data, only the endpoints are nodes,
+    // there's no vertex modeling any point in between.
+    graph.addNode(1, 46.7700, 23.5900);
+    graph.addNode(2, 46.7700, 23.5926198);
+    graph.addEdge(1, 2, 200.0, 50.0, /*osm_way_id=*/1);
+    graph.addEdge(2, 1, 200.0, 50.0, /*osm_way_id=*/1);
+
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+
+    // Midblock, right on the street: far from both intersections (~100m each)
+    // but essentially on the road.
+    const auto onStreet = service.nearestNode(46.7700, 23.5913099);
+    REQUIRE(onStreet.has_value());
+    CHECK(onStreet->distance_m < 1.0);
+
+    // ~30m off the street, e.g. inside a building set back from the road.
+    const auto offStreet = service.nearestNode(46.7702695, 23.5913099);
+    REQUIRE(offStreet.has_value());
+    CHECK(offStreet->distance_m == doctest::Approx(30.0).epsilon(0.05));
 }

@@ -2,10 +2,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
 #include "graph.h"
+#include "grid_index.h"
 #include "matching_pipeline.h"
 
 namespace ghostfleet {
@@ -54,10 +56,19 @@ class DispatchService {
     std::vector<VehicleState> vehicles() const;
     std::vector<RequestState> requests() const;
 
+    struct NearestNode {
+        std::uint64_t node_id;
+        double distance_m;
+    };
+
+    // Snaps a map click to the closest road-graph node; nullopt iff the graph has no nodes.
+    std::optional<NearestNode> nearestNode(double lat, double lon) const;
+
   private:
     const Graph &RoadGraph;
     MatchingPipeline Pipeline;
     std::size_t MatchK;
+    GridIndex NodeIndex;
 
     std::unordered_map<std::uint64_t, VehicleState> Vehicles;
     std::unordered_map<std::uint64_t, RequestState> Requests;
