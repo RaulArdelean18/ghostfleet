@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from .dispatch_client import DispatchEngineClient, DispatchEngineError
+from .metrics import MetricsCollector
 from .tick_loop import TickLoop
 from .trip_store import TripStore
 from .ws_manager import ConnectionManager
@@ -13,7 +14,10 @@ from .ws_manager import ConnectionManager
 _dispatch_client = DispatchEngineClient()
 _ws_manager = ConnectionManager()
 _trip_store = TripStore()
-_tick_loop = TickLoop(_dispatch_client, on_tick=_ws_manager.broadcast, trip_store=_trip_store)
+_metrics = MetricsCollector()
+_tick_loop = TickLoop(
+    _dispatch_client, on_tick=_ws_manager.broadcast, trip_store=_trip_store, metrics=_metrics
+)
 
 
 def get_dispatch_client() -> DispatchEngineClient:
@@ -30,6 +34,10 @@ def get_ws_manager() -> ConnectionManager:
 
 def get_trip_store() -> TripStore:
     return _trip_store
+
+
+def get_metrics() -> MetricsCollector:
+    return _metrics
 
 
 @asynccontextmanager
@@ -79,9 +87,11 @@ async def add_request(
     request: RequestIn,
     client: DispatchEngineClient = Depends(get_dispatch_client),
     trip_store: TripStore = Depends(get_trip_store),
+    metrics: MetricsCollector = Depends(get_metrics),
 ) -> dict:
     result = await _forward(client.add_request(request.request_id, request.node_id))
     await trip_store.record_requested(result)
+    metrics.record_requested(request.request_id)
     return result
 
 
@@ -105,6 +115,11 @@ async def nearest_node(
 @app.get("/tick/status")
 async def tick_status(loop: TickLoop = Depends(get_tick_loop)) -> dict:
     return loop.snapshot()
+
+
+@app.get("/metrics")
+async def metrics(metrics: MetricsCollector = Depends(get_metrics)) -> dict:
+    return metrics.snapshot()
 
 
 @app.websocket("/ws")

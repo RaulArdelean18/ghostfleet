@@ -1,7 +1,8 @@
 from fastapi.testclient import TestClient
 
 from app.dispatch_client import DispatchEngineError
-from app.main import app, get_dispatch_client, get_tick_loop, get_trip_store
+from app.main import app, get_dispatch_client, get_metrics, get_tick_loop, get_trip_store
+from app.metrics import MetricsCollector
 
 
 class FakeDispatchClient:
@@ -135,6 +136,23 @@ def test_tick_status_returns_loop_snapshot():
     response = fake_client.get("/tick/status")
     assert response.status_code == 200
     assert response.json() == snapshot
+
+
+def test_metrics_endpoint_returns_metrics_snapshot():
+    client, _ = make_client()
+    metrics = MetricsCollector()
+    metrics.record_requested(10, now=100.0)
+    metrics.record_tick_events(
+        {"assignments": [{"vehicle_id": 1, "request_id": 10, "eta_s": 42.0}]}, now=104.0
+    )
+    app.dependency_overrides[get_metrics] = lambda: metrics
+
+    response = client.get("/metrics")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["assignment_count"] == 1
+    assert body["wait_time_s"]["avg"] == 4.0
 
 
 class _FakeTickLoop:

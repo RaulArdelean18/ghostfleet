@@ -1,6 +1,7 @@
 import asyncio
 
 from app.dispatch_client import DispatchEngineError
+from app.metrics import MetricsCollector
 from app.tick_loop import TickLoop
 
 
@@ -105,6 +106,22 @@ def test_an_unexpected_exception_does_not_kill_the_loop():
 
     assert fake.calls >= 2
     assert loop.last_error == "boom"
+
+
+def test_metrics_are_updated_from_each_tick_result():
+    fake = FakeClient()
+    fake.tick_response = {
+        "assignments": [{"vehicle_id": 1, "request_id": 10, "eta_s": 5.0}],
+        "pickups": [],
+        "completions": [],
+    }
+    metrics = MetricsCollector()
+    metrics.record_requested(10)
+    loop = TickLoop(fake, interval_s=0.01, metrics=metrics)
+
+    asyncio.run(_run_for(loop, 0.03))
+
+    assert metrics.snapshot()["assignment_count"] == fake.calls
 
 
 def test_snapshot_reports_loop_state():
