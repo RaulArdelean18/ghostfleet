@@ -127,6 +127,7 @@ DispatchService::addVehicle(std::uint64_t vehicle_id, std::uint64_t node_id) {
     if (!RoadGraph.hasNode(node_id))
         return AddResult::UnknownNode;
 
+    std::lock_guard<std::mutex> lock(Mutex);
     const auto existing = Vehicles.find(vehicle_id);
     if (existing != Vehicles.end() and existing->second.status != VehicleStatus::Idle)
         return AddResult::VehicleBusy;
@@ -141,6 +142,7 @@ DispatchService::addRequest(std::uint64_t request_id, std::uint64_t node_id) {
     if (!RoadGraph.hasNode(node_id))
         return AddResult::UnknownNode;
 
+    std::lock_guard<std::mutex> lock(Mutex);
     const DestinationPick destination = pickDestination(node_id);
 
     RequestState request{request_id, node_id, RequestStatus::Pending};
@@ -153,6 +155,7 @@ DispatchService::addRequest(std::uint64_t request_id, std::uint64_t node_id) {
 }
 
 DispatchService::TickResult DispatchService::tick(std::optional<double> elapsed_s_override) {
+    std::lock_guard<std::mutex> lock(Mutex);
     double elapsed_s = 0.0;
     if (elapsed_s_override.has_value()) {
         elapsed_s = *elapsed_s_override;
@@ -248,6 +251,7 @@ DispatchService::TickResult DispatchService::tick(std::optional<double> elapsed_
 }
 
 std::vector<DispatchService::VehicleState> DispatchService::vehicles() const {
+    std::lock_guard<std::mutex> lock(Mutex);
     std::vector<VehicleState> result;
     result.reserve(Vehicles.size());
     for (const auto &[id, vehicle] : Vehicles)
@@ -256,6 +260,7 @@ std::vector<DispatchService::VehicleState> DispatchService::vehicles() const {
 }
 
 std::vector<DispatchService::RequestState> DispatchService::requests() const {
+    std::lock_guard<std::mutex> lock(Mutex);
     std::vector<RequestState> result;
     result.reserve(Requests.size());
     for (const auto &[id, request] : Requests)

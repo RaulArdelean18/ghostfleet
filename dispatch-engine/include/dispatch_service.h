@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <unordered_map>
@@ -119,6 +120,8 @@ class DispatchService {
 
     std::unordered_map<std::uint64_t, VehicleState> Vehicles;
     std::unordered_map<std::uint64_t, RequestState> Requests;
+    
+    mutable std::mutex Mutex;
 };
 
 } // namespace ghostfleet

@@ -12,10 +12,10 @@ const CLUJ_NAPOCA_BOUNDS = [
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
 // distance_m from the API is measured to the nearest road segment, not the nearest
-// intersection, so this is close to literal street width + a small margin — enough
-// to allow a slightly imprecise click on the road, tight enough to reject a click
-// that's actually inside a building or a courtyard.
-const MAX_SNAP_DISTANCE_M = 25;
+// intersection. Wide enough to cover dense central blocks (e.g. Piata Unirii, whose
+// nearest routable segment is ~48m away since the square itself is pedestrian-only),
+// tight enough to reject a click that's actually inside a building or a courtyard.
+const MAX_SNAP_DISTANCE_M = 60;
 
 const VEHICLE_COLOR = "#2563eb";
 const ON_TRIP_COLOR = "#eab308"; // vehicle carrying a passenger, en route to drop them off
@@ -303,6 +303,9 @@ function applyState(state) {
   for (const id of vehicleState.keys()) {
     if (!seenVehicleIds.has(id)) vehicleState.delete(id);
   }
+  for (const id of seenVehicleIds) {
+    if (id >= nextVehicleId) nextVehicleId = id + 1;
+  }
 
   const seenRequestIds = new Set();
   for (const request of state.requests ?? []) {
@@ -316,6 +319,9 @@ function applyState(state) {
   }
   for (const id of requestState.keys()) {
     if (!seenRequestIds.has(id)) requestState.delete(id);
+  }
+  for (const id of seenRequestIds) {
+    if (id >= nextRequestId) nextRequestId = id + 1;
   }
 
   renderRequests();
