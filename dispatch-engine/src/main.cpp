@@ -166,6 +166,47 @@ int main() {
         res.set_content(requestToJson(*match, graph).dump(), "application/json");
     });
 
+    server.Delete("/vehicle", [&](const httplib::Request &req, httplib::Response &res) {
+        json body;
+        try {
+            body = json::parse(req.body);
+        } catch (const json::parse_error &) {
+            writeError(res, 400, "invalid JSON body");
+            return;
+        }
+
+        std::uint64_t vehicle_id = 0;
+        if (!requireUint64(body, "vehicle_id", res, vehicle_id)) return;
+
+        if (service.removeVehicle(vehicle_id) == DispatchService::RemoveResult::NotFound) {
+            writeError(res, 404, "unknown vehicle_id");
+            return;
+        }
+
+        res.set_content(json{{"vehicle_id", vehicle_id}, {"removed", true}}.dump(),
+                         "application/json");
+    });
+
+    server.Post("/clear", [&](const httplib::Request &, httplib::Response &res) {
+        const auto cleared = service.clear();
+        res.set_content(json{{"vehicles_removed", cleared.vehicles_removed},
+                             {"requests_removed", cleared.requests_removed}}
+                             .dump(),
+                         "application/json");
+    });
+
+    server.Get("/random-node", [&](const httplib::Request &, httplib::Response &res) {
+        const auto picked = service.randomNode();
+        if (!picked.has_value()) {
+            writeError(res, 404, "graph has no nodes");
+            return;
+        }
+
+        const auto &node = graph.node(*picked);
+        res.set_content(json{{"node_id", *picked}, {"lat", node.lat}, {"lon", node.lon}}.dump(),
+                         "application/json");
+    });
+
     server.Post("/tick", [&](const httplib::Request &, httplib::Response &res) {
         const auto result = service.tick();
 

@@ -1,5 +1,8 @@
 #include <doctest/doctest.h>
 
+#include <cstddef>
+#include <random>
+
 #include "min_cost_flow.h"
 
 using ghostfleet::MinCostFlow;
@@ -118,6 +121,33 @@ TEST_CASE("run is idempotent once max flow is reached") {
     CHECK(first.flow == doctest::Approx(3.0));
     CHECK(second.flow == doctest::Approx(0.0));
     CHECK(second.cost == doctest::Approx(0.0));
+}
+
+TEST_CASE("large float-cost assignment terminates and saturates the matching") {
+    // Regression: with hundreds of augmentations, float cancellation in the
+    // Johnson potentials used to produce epsilon-negative reduced costs; a
+    // settled node could then be re-relaxed into a PrevNode cycle and the
+    // augmenting-path walk would spin forever. Dispatch-shaped instance:
+    // complete bipartite, unit capacities, realistic ETA-like costs.
+    constexpr std::size_t kSide = 200;
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<double> etaS(15.0, 2500.0);
+
+    const std::size_t source = 0, sink = 1;
+    MinCostFlow solver(2 + 2 * kSide);
+    for (std::size_t v = 0; v < kSide; ++v)
+        solver.addEdge(source, 2 + v, 1.0, 0.0);
+    for (std::size_t r = 0; r < kSide; ++r)
+        solver.addEdge(2 + kSide + r, sink, 1.0, 0.0);
+    for (std::size_t v = 0; v < kSide; ++v)
+        for (std::size_t r = 0; r < kSide; ++r)
+            solver.addEdge(2 + v, 2 + kSide + r, 1.0, etaS(rng));
+
+    const auto result = solver.run(source, sink);
+
+    // A perfect matching exists, so max flow must equal kSide.
+    CHECK(result.flow == doctest::Approx(static_cast<double>(kSide)));
+    CHECK(result.cost > 0.0);
 }
 
 TEST_CASE("zero-capacity edge carries no flow") {

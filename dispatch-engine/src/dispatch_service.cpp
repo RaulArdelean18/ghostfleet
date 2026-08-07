@@ -68,8 +68,11 @@ DispatchService::DispatchService(const Graph &graph, double cell_size_m,
                                  std::size_t match_k)
     : RoadGraph(graph), Pipeline(graph, cell_size_m), MatchK(match_k),
       NodeIndex(cell_size_m), NodeCount(graph.nodeCount()), Rng(std::random_device{}()) {
-    for (const auto &[id, node] : graph.nodes())
+    AllNodeIds.reserve(NodeCount);
+    for (const auto &[id, node] : graph.nodes()) {
         NodeIndex.insert(id, node.lat, node.lon);
+        AllNodeIds.push_back(id);
+    }
 }
 
 DispatchService::DestinationPick
@@ -154,6 +157,37 @@ DispatchService::addRequest(std::uint64_t request_id, std::uint64_t node_id) {
     return AddResult::Ok;
 }
 
+DispatchService::RemoveResult DispatchService::removeVehicle(std::uint64_t vehicle_id) {
+    std::lock_guard<std::mutex> lock(Mutex);
+    const auto it = Vehicles.find(vehicle_id);
+    if (it == Vehicles.end())
+        return RemoveResult::NotFound;
+
+    if (it->second.status != VehicleStatus::Idle) {
+        // Free its request rather than leaving it assigned to a vehicle that no longer exists.
+        const auto reqIt = Requests.find(it->second.assigned_request_id);
+        if (reqIt != Requests.end()) {
+            reqIt->second.status = RequestStatus::Pending;
+            reqIt->second.assigned_vehicle_id = 0;
+            reqIt->second.eta_s = 0.0;
+        }
+    }
+
+    Pipeline.removeVehicle(vehicle_id);
+    Vehicles.erase(it);
+    return RemoveResult::Ok;
+}
+
+DispatchService::ClearResult DispatchService::clear() {
+    std::lock_guard<std::mutex> lock(Mutex);
+    ClearResult result{Vehicles.size(), Requests.size()};
+    for (const auto &[id, vehicle] : Vehicles)
+        Pipeline.removeVehicle(id);
+    Vehicles.clear();
+    Requests.clear();
+    return result;
+}
+
 DispatchService::TickResult DispatchService::tick(std::optional<double> elapsed_s_override) {
     std::lock_guard<std::mutex> lock(Mutex);
     double elapsed_s = 0.0;
@@ -221,6 +255,14 @@ DispatchService::TickResult DispatchService::tick(std::optional<double> elapsed_
     if (pending.empty())
         return result;
 
+    // Oldest first (ids are monotonically assigned by clients), capped so one
+    // giant backlog can't stall the whole service behind a single tick.
+    if (pending.size() > kMaxMatchBatchPerTick) {
+        std::sort(pending.begin(), pending.end(),
+                  [](const auto &a, const auto &b) { return a.id < b.id; });
+        pending.resize(kMaxMatchBatchPerTick);
+    }
+
     const auto assignments = Pipeline.match(pending, MatchK);
     result.assignments.reserve(assignments.size());
     for (const auto &assignment : assignments) {
@@ -228,7 +270,7 @@ DispatchService::TickResult DispatchService::tick(std::optional<double> elapsed_
         auto &request = Requests.at(assignment.request_id);
 
         Dijkstra pickupRoute(RoadGraph);
-        pickupRoute.run(vehicle.node_id);
+        pickupRoute.run(vehicle.node_id, request.node_id);
 
         vehicle.status = VehicleStatus::Assigned;
         vehicle.assigned_request_id = assignment.request_id;
@@ -301,6 +343,14 @@ std::optional<DispatchService::NearestNode> DispatchService::nearestNode(double 
     }
 
     return NearestNode{bestNode, bestDistance};
+}
+
+std::optional<std::uint64_t> DispatchService::randomNode() const {
+    std::lock_guard<std::mutex> lock(Mutex);
+    if (AllNodeIds.empty())
+        return std::nullopt;
+    std::uniform_int_distribution<std::size_t> dist(0, AllNodeIds.size() - 1);
+    return AllNodeIds[dist(Rng)];
 }
 
 } // namespace ghostfleet

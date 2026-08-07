@@ -22,6 +22,12 @@ class DispatchEngineClient:
     async def add_request(self, request_id: int, node_id: int) -> dict:
         return await self._post("/request", {"request_id": request_id, "node_id": node_id})
 
+    async def remove_vehicle(self, vehicle_id: int) -> dict:
+        return await self._delete("/vehicle", {"vehicle_id": vehicle_id})
+
+    async def clear(self) -> dict:
+        return await self._post("/clear", {})
+
     async def tick(self) -> dict:
         return await self._post("/tick", {})
 
@@ -30,6 +36,9 @@ class DispatchEngineClient:
 
     async def nearest_node(self, lat: float, lon: float) -> dict:
         return await self._get("/nearest-node", params={"lat": lat, "lon": lon})
+
+    async def random_node(self) -> dict:
+        return await self._get("/random-node")
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -44,6 +53,13 @@ class DispatchEngineClient:
     async def _get(self, path: str, params: dict | None = None) -> dict:
         try:
             response = await self._client.get(path, params=params)
+        except httpx.RequestError as exc:
+            raise DispatchEngineError(502, f"dispatch engine unreachable: {exc}") from exc
+        return self._parse(response)
+
+    async def _delete(self, path: str, body: dict) -> dict:
+        try:
+            response = await self._client.request("DELETE", path, json=body)
         except httpx.RequestError as exc:
             raise DispatchEngineError(502, f"dispatch engine unreachable: {exc}") from exc
         return self._parse(response)

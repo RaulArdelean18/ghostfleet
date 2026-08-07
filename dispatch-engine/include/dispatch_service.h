@@ -31,6 +31,20 @@ class DispatchService {
     // since clients only supply a pickup point.
     AddResult addRequest(std::uint64_t request_id, std::uint64_t node_id);
 
+    enum class RemoveResult { Ok, NotFound };
+
+    // Removes vehicle_id outright. If it was mid-trip, its request is freed back to
+    // Pending (rather than left dangling) so it can be picked up by another vehicle.
+    RemoveResult removeVehicle(std::uint64_t vehicle_id);
+
+    struct ClearResult {
+        std::size_t vehicles_removed = 0;
+        std::size_t requests_removed = 0;
+    };
+
+    // Wipes every vehicle and request, including trips in progress.
+    ClearResult clear();
+
     // Life cycle once assigned: Assigned (-> pickup) -> Boarding (dwell) -> OnTrip (-> destination) -> Idle.
     enum class VehicleStatus { Idle, Assigned, Boarding, OnTrip };
     enum class RequestStatus { Pending, Assigned, PickedUp };
@@ -83,6 +97,10 @@ class DispatchService {
         std::vector<TickCompletion> completions;
     };
 
+    // Oldest pending requests matched per tick. Bounds how long a tick can hold
+    // the service mutex; anything beyond the cap just waits for the next tick.
+    static constexpr std::size_t kMaxMatchBatchPerTick = 256;
+
     // Advances in-progress trips by elapsed_s (wall-clock if not given), then matches pending requests.
     TickResult tick(std::optional<double> elapsed_s = std::nullopt);
 
@@ -96,6 +114,10 @@ class DispatchService {
 
     // Snaps a map click to the closest road-graph node; nullopt iff the graph has no nodes.
     std::optional<NearestNode> nearestNode(double lat, double lon) const;
+
+    // A uniformly random node from the whole graph, for bulk-placing vehicles/requests
+    // without a click point; nullopt iff the graph has no nodes.
+    std::optional<std::uint64_t> randomNode() const;
 
   private:
     struct DestinationPick {
@@ -113,7 +135,8 @@ class DispatchService {
     std::size_t MatchK;
     GridIndex NodeIndex;
     std::size_t NodeCount;
-    std::mt19937 Rng;
+    std::vector<std::uint64_t> AllNodeIds; // for randomNode()
+    mutable std::mt19937 Rng;
 
     std::chrono::steady_clock::time_point LastTickTime;
     bool HasTicked = false;

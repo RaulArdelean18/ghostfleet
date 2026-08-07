@@ -42,6 +42,21 @@ class FakeDispatchClient:
             raise self.fail_with
         return {"node_id": 1, "lat": lat, "lon": lon}
 
+    async def remove_vehicle(self, vehicle_id):
+        if self.fail_with:
+            raise self.fail_with
+        return {"vehicle_id": vehicle_id, "removed": True}
+
+    async def random_node(self):
+        if self.fail_with:
+            raise self.fail_with
+        return {"node_id": 1, "lat": 46.77, "lon": 23.59}
+
+    async def clear(self):
+        if self.fail_with:
+            raise self.fail_with
+        return {"vehicles_removed": 2, "requests_removed": 3}
+
 
 class FakeTripStore:
     def __init__(self):
@@ -118,6 +133,33 @@ def test_nearest_node_forwards_to_dispatch_engine():
     response = client.get("/nearest-node", params={"lat": 46.77, "lon": 23.59})
     assert response.status_code == 200
     assert response.json() == {"node_id": 1, "lat": 46.77, "lon": 23.59}
+
+
+def test_remove_vehicle_forwards_to_dispatch_engine():
+    client, _ = make_client()
+    response = client.delete("/vehicle/1")
+    assert response.status_code == 200
+    assert response.json() == {"vehicle_id": 1, "removed": True}
+
+
+def test_random_node_forwards_to_dispatch_engine():
+    client, _ = make_client()
+    response = client.get("/random-node")
+    assert response.status_code == 200
+    assert response.json() == {"node_id": 1, "lat": 46.77, "lon": 23.59}
+
+
+def test_clear_forwards_and_resets_pending_metrics():
+    client, _ = make_client()
+    metrics = MetricsCollector()
+    metrics.record_requested(10, now=100.0)
+    app.dependency_overrides[get_metrics] = lambda: metrics
+
+    response = client.post("/clear")
+
+    assert response.status_code == 200
+    assert response.json() == {"vehicles_removed": 2, "requests_removed": 3}
+    assert metrics.snapshot()["pending_requests"] == 0
 
 
 def test_dispatch_engine_error_propagates_as_http_error():

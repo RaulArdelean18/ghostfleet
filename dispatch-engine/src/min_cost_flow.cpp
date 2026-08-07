@@ -53,12 +53,16 @@ bool MinCostFlow::dijkstra(std::size_t source, std::size_t sink) {
 
         for (std::size_t i = 0; i < Adjacency[node].size(); ++i) {
             const Edge &edge = Adjacency[node][i];
-            if (edge.capacity <= 0.0)
+            // Skipping settled targets keeps the PrevNode chain acyclic even when
+            // float cancellation in the potentials yields an epsilon-negative
+            // reduced cost; re-relaxing a settled node can otherwise point it at
+            // its own descendant and the augmenting-path walk loops forever.
+            if (edge.capacity <= 0.0 or settled[edge.to])
                 continue;
 
-            // reduced cost, non-negative given valid potentials
-            const double reduced =
-                edge.cost + Potential[node] - Potential[edge.to];
+            // reduced cost; clamped because it's only epsilon-negative via float error
+            const double reduced = std::max(
+                0.0, edge.cost + Potential[node] - Potential[edge.to]);
             const double newDist = dist + reduced;
             if (newDist < Distance[edge.to]) {
                 Distance[edge.to] = newDist;

@@ -113,25 +113,37 @@ map.on("load", () => {
 
 const addVehicleBtn = document.getElementById("add-vehicle-btn");
 const addRequestBtn = document.getElementById("add-request-btn");
+const eraseVehicleBtn = document.getElementById("erase-vehicle-btn");
+const bulkVehicleCount = document.getElementById("bulk-vehicle-count");
+const bulkVehicleBtn = document.getElementById("bulk-vehicle-btn");
+const bulkRequestCount = document.getElementById("bulk-request-count");
+const bulkRequestBtn = document.getElementById("bulk-request-btn");
+const clearMapBtn = document.getElementById("clear-map-btn");
 const modeHint = document.getElementById("mode-hint");
 
-// "vehicle" | "request" | null — which entity the next map click will place.
+// "vehicle" | "request" | "erase" | null — what the next map click does.
 let activeMode = null;
 let nextVehicleId = 1;
 let nextRequestId = 1;
+
+const MODE_HINTS = {
+  vehicle: "Click the map to place a car",
+  request: "Click the map to place a request",
+  erase: "Click a car to erase it",
+};
 
 function setMode(mode) {
   activeMode = activeMode === mode ? null : mode;
   addVehicleBtn.classList.toggle("active", activeMode === "vehicle");
   addRequestBtn.classList.toggle("active", activeMode === "request");
+  eraseVehicleBtn.classList.toggle("active", activeMode === "erase");
   map.getCanvas().style.cursor = activeMode ? "crosshair" : "";
-  modeHint.textContent = activeMode
-    ? `Click the map to place a ${activeMode === "vehicle" ? "car" : "request"}`
-    : "";
+  modeHint.textContent = activeMode ? MODE_HINTS[activeMode] : "";
 }
 
 addVehicleBtn.addEventListener("click", () => setMode("vehicle"));
 addRequestBtn.addEventListener("click", () => setMode("request"));
+eraseVehicleBtn.addEventListener("click", () => setMode("erase"));
 
 async function fetchJson(path, { method = "GET", body } = {}) {
   const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -374,6 +386,28 @@ map.on("click", async (event) => {
     return;
   }
 
+  if (activeMode === "erase") {
+    const hits = map.queryRenderedFeatures(event.point, { layers: ["vehicles-circle"] });
+    if (hits.length === 0) {
+      modeHint.textContent = "No car there — click directly on a car to erase it";
+      return;
+    }
+
+    const vehicleId = hits[0].properties.vehicle_id;
+    try {
+      await fetchJson(`/vehicle/${vehicleId}`, { method: "DELETE" });
+      vehicleState.delete(vehicleId);
+      if (selectedVehicleId === vehicleId) selectedVehicleId = null;
+      renderVehicles();
+      renderRoutes();
+      renderDestination();
+      modeHint.textContent = MODE_HINTS.erase;
+    } catch (err) {
+      modeHint.textContent = `Failed to erase car: ${err.message}`;
+    }
+    return;
+  }
+
   const mode = activeMode;
   const { lat, lng } = event.lngLat;
 
@@ -418,5 +452,81 @@ map.on("click", async (event) => {
     modeHint.textContent = `Click the map to place a ${mode === "vehicle" ? "car" : "request"}`;
   } catch (err) {
     modeHint.textContent = `Failed to add ${mode}: ${err.message}`;
+  }
+});
+
+function parseBulkCount(input) {
+  const count = Math.floor(Number(input.value));
+  if (!Number.isFinite(count) || count < 1) return 1;
+  return Math.min(count, 200);
+}
+
+async function addVehiclesBulk(count) {
+  const ids = Array.from({ length: count }, () => nextVehicleId++);
+  const results = await Promise.allSettled(
+    ids.map(async (vehicleId) => {
+      const node = await fetchJson("/random-node");
+      await fetchJson("/vehicle", {
+        method: "POST",
+        body: { vehicle_id: vehicleId, node_id: node.node_id },
+      });
+      vehicleState.set(vehicleId, {
+        restingLon: node.lon,
+        restingLat: node.lat,
+        hasEverMoved: false,
+        status: "idle",
+        requestId: undefined,
+        legPath: null,
+        legCumulative: null,
+        legTotalS: 0,
+        legRemainingS: 0,
+        legReceivedAt: performance.now(),
+      });
+    })
+  );
+  renderVehicles();
+
+  const failed = results.filter((r) => r.status === "rejected").length;
+  modeHint.textContent =
+    failed > 0 ? `Added ${count - failed} car(s), ${failed} failed` : `Added ${count} car(s)`;
+}
+
+async function addRequestsBulk(count) {
+  const ids = Array.from({ length: count }, () => nextRequestId++);
+  const results = await Promise.allSettled(
+    ids.map(async (requestId) => {
+      const node = await fetchJson("/random-node");
+      await fetchJson("/request", {
+        method: "POST",
+        body: { request_id: requestId, node_id: node.node_id },
+      });
+      requestState.set(requestId, { lat: node.lat, lon: node.lon, status: "pending" });
+    })
+  );
+  renderRequests();
+
+  const failed = results.filter((r) => r.status === "rejected").length;
+  modeHint.textContent =
+    failed > 0 ? `Added ${count - failed} request(s), ${failed} failed` : `Added ${count} request(s)`;
+}
+
+bulkVehicleBtn.addEventListener("click", () => addVehiclesBulk(parseBulkCount(bulkVehicleCount)));
+bulkRequestBtn.addEventListener("click", () => addRequestsBulk(parseBulkCount(bulkRequestCount)));
+
+clearMapBtn.addEventListener("click", async () => {
+  try {
+    const result = await fetchJson("/clear", { method: "POST" });
+    vehicleState.clear();
+    requestState.clear();
+    selectedVehicleId = null;
+    nextVehicleId = 1;
+    nextRequestId = 1;
+    renderVehicles();
+    renderRequests();
+    renderRoutes();
+    renderDestination();
+    modeHint.textContent = `Cleared ${result.vehicles_removed} car(s) and ${result.requests_removed} request(s)`;
+  } catch (err) {
+    modeHint.textContent = `Failed to clear map: ${err.message}`;
   }
 });

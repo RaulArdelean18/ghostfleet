@@ -15,7 +15,7 @@ double Dijkstra::travelTime(const Edge &edge) {
 
 Dijkstra::Dijkstra(const Graph &graph) : SourceGraph(graph) {}
 
-void Dijkstra::run(std::uint64_t source) {
+void Dijkstra::run(std::uint64_t source, std::optional<std::uint64_t> target) {
     Distance.clear();
     Parent.clear();
     Source = source;
@@ -37,6 +37,8 @@ void Dijkstra::run(std::uint64_t source) {
         if (settled != Distance.end() and dist > settled->second) continue;
 
         ++Expanded;
+
+        if (target.has_value() and node == *target) return;
 
         for (auto &edge : SourceGraph.neighbors(node)) {
             const double newDist = dist + travelTime(edge);

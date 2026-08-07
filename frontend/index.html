@@ -10,6 +10,16 @@
     <div id="toolbar">
       <button id="add-vehicle-btn" class="mode-btn">Add Car</button>
       <button id="add-request-btn" class="mode-btn">Add Request</button>
+      <button id="erase-vehicle-btn" class="mode-btn">Erase Car</button>
+      <span class="bulk-add">
+        <input id="bulk-vehicle-count" type="number" min="1" max="200" value="10" />
+        <button id="bulk-vehicle-btn">Add Cars</button>
+      </span>
+      <span class="bulk-add">
+        <input id="bulk-request-count" type="number" min="1" max="200" value="10" />
+        <button id="bulk-request-btn">Add Requests</button>
+      </span>
+      <button id="clear-map-btn">Clear Map</button>
       <span id="mode-hint"></span>
     </div>
     <div id="map"></div>

@@ -20,6 +20,10 @@ class MetricsCollector:
     def record_requested(self, request_id: int, now: Optional[float] = None) -> None:
         self._requested_at[request_id] = now if now is not None else time.time()
 
+    def clear_pending(self) -> None:
+        """Drop wait-time tracking for requests that no longer exist (map cleared)."""
+        self._requested_at.clear()
+
     def record_tick_events(self, tick_result: dict, now: Optional[float] = None) -> None:
         assignments = tick_result.get("assignments", [])
         if not assignments:

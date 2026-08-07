@@ -95,6 +95,28 @@ async def add_request(
     return result
 
 
+@app.delete("/vehicle/{vehicle_id}")
+async def remove_vehicle(
+    vehicle_id: int, client: DispatchEngineClient = Depends(get_dispatch_client)
+) -> dict:
+    return await _forward(client.remove_vehicle(vehicle_id))
+
+
+@app.get("/random-node")
+async def random_node(client: DispatchEngineClient = Depends(get_dispatch_client)) -> dict:
+    return await _forward(client.random_node())
+
+
+@app.post("/clear")
+async def clear(
+    client: DispatchEngineClient = Depends(get_dispatch_client),
+    metrics: MetricsCollector = Depends(get_metrics),
+) -> dict:
+    result = await _forward(client.clear())
+    metrics.clear_pending()
+    return result
+
+
 @app.post("/tick")
 async def tick(client: DispatchEngineClient = Depends(get_dispatch_client)) -> dict:
     return await _forward(client.tick())

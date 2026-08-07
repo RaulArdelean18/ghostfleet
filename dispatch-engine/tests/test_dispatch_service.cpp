@@ -247,6 +247,130 @@ TEST_CASE("nearestNode snaps a coordinate to the closest graph node") {
     CHECK(nearest->distance_m > 0.0);
 }
 
+TEST_CASE("removeVehicle removes an idle vehicle") {
+    const Graph graph = buildLinearGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+
+    service.addVehicle(1, 1);
+    CHECK(service.removeVehicle(1) == DispatchService::RemoveResult::Ok);
+    CHECK(service.vehicles().empty());
+}
+
+TEST_CASE("removeVehicle reports NotFound for an unknown vehicle_id") {
+    const Graph graph = buildLinearGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+
+    CHECK(service.removeVehicle(999) == DispatchService::RemoveResult::NotFound);
+}
+
+TEST_CASE("removeVehicle frees a mid-trip vehicle's request back to Pending") {
+    const Graph graph = buildLinearGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+
+    service.addVehicle(1, 1);
+    service.addRequest(100, 100);
+    REQUIRE(service.tick().assignments.size() == 1); // vehicle 1 now Assigned to request 100
+
+    CHECK(service.removeVehicle(1) == DispatchService::RemoveResult::Ok);
+    CHECK(service.vehicles().empty());
+
+    const auto requests = service.requests();
+    REQUIRE(requests.size() == 1);
+    CHECK(requests[0].status == DispatchService::RequestStatus::Pending);
+    CHECK(requests[0].assigned_vehicle_id == 0);
+
+    // The freed request is matchable again by another vehicle.
+    service.addVehicle(2, 1);
+    const auto assignments = service.tick().assignments;
+    REQUIRE(assignments.size() == 1);
+    CHECK(assignments[0].vehicle_id == 2);
+    CHECK(assignments[0].request_id == 100);
+}
+
+TEST_CASE("removed idle vehicle is not offered a match on the next tick") {
+    const Graph graph = buildLinearGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+
+    service.addVehicle(1, 1);
+    CHECK(service.removeVehicle(1) == DispatchService::RemoveResult::Ok);
+
+    service.addRequest(100, 100);
+    CHECK(service.tick().assignments.empty());
+}
+
+TEST_CASE("clear wipes all vehicles and requests, including trips in progress") {
+    const Graph graph = buildLinearGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+
+    service.addVehicle(1, 1);
+    service.addVehicle(2, 1);
+    service.addRequest(100, 100);
+    REQUIRE(service.tick().assignments.size() == 1); // one trip now in progress
+
+    const auto cleared = service.clear();
+    CHECK(cleared.vehicles_removed == 2);
+    CHECK(cleared.requests_removed == 1);
+    CHECK(service.vehicles().empty());
+    CHECK(service.requests().empty());
+
+    // Cleared vehicles are gone from the matching pipeline too: a fresh request
+    // finds no one until a fresh vehicle is added.
+    service.addRequest(101, 100);
+    CHECK(service.tick().assignments.empty());
+    service.addVehicle(3, 1);
+    const auto assignments = service.tick().assignments;
+    REQUIRE(assignments.size() == 1);
+    CHECK(assignments[0].vehicle_id == 3);
+}
+
+TEST_CASE("a huge pending backlog is matched in bounded batches across ticks, oldest first") {
+    // A long two-way chain: one vehicle and one request per node, so every
+    // request has an adjacent idle vehicle and all of them are matchable.
+    constexpr std::size_t kCount = DispatchService::kMaxMatchBatchPerTick + 40;
+    Graph graph;
+    for (std::uint64_t i = 0; i < kCount; ++i)
+        graph.addNode(i, 46.7 + i * 0.0001, 23.6);
+    for (std::uint64_t i = 0; i + 1 < kCount; ++i) {
+        graph.addEdge(i, i + 1, 10.0, kSpeedOneMps, 1);
+        graph.addEdge(i + 1, i, 10.0, kSpeedOneMps, 1);
+    }
+
+    DispatchService service(graph, /*cell_size_m=*/200.0, /*match_k=*/5);
+    for (std::uint64_t i = 0; i < kCount; ++i) {
+        REQUIRE(service.addVehicle(1000 + i, i) == DispatchService::AddResult::Ok);
+        REQUIRE(service.addRequest(2000 + i, i) == DispatchService::AddResult::Ok);
+    }
+
+    const auto first = service.tick(0.0);
+    CHECK(first.assignments.size() <= DispatchService::kMaxMatchBatchPerTick);
+    CHECK(first.assignments.size() > 0);
+    // Oldest requests (smallest ids) go first.
+    for (const auto &assignment : first.assignments)
+        CHECK(assignment.request_id < 2000 + DispatchService::kMaxMatchBatchPerTick);
+
+    // Later ticks drain the rest of the backlog.
+    std::size_t assigned = first.assignments.size();
+    for (int i = 0; i < 5 and assigned < kCount; ++i)
+        assigned += service.tick(0.0).assignments.size();
+    CHECK(assigned == kCount);
+}
+
+TEST_CASE("randomNode returns a node id from the graph") {
+    const Graph graph = buildLinearGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+
+    const auto picked = service.randomNode();
+    REQUIRE(picked.has_value());
+    CHECK(graph.hasNode(*picked));
+}
+
+TEST_CASE("randomNode returns nullopt for an empty graph") {
+    const Graph graph;
+    DispatchService service(graph, /*cell_size_m=*/200.0, /*match_k=*/5);
+
+    CHECK_FALSE(service.randomNode().has_value());
+}
+
 TEST_CASE("nearestNode returns nullopt for an empty graph") {
     const Graph graph;
     DispatchService service(graph, /*cell_size_m=*/200.0, /*match_k=*/5);

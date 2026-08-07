@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -16,7 +17,9 @@ class Dijkstra {
 public:
     explicit Dijkstra(const Graph &graph);
 
-    void run(std::uint64_t source);
+    // With a target, stops as soon as the target is settled — distanceTo/pathTo
+    // for that target are exact, other nodes may be unexplored.
+    void run(std::uint64_t source, std::optional<std::uint64_t> target = std::nullopt);
 
     double distanceTo(std::uint64_t node) const;
     bool reached(std::uint64_t node) const;

@@ -121,6 +121,31 @@ TEST_CASE("run from a nonexistent source reaches nothing") {
     CHECK_FALSE(solver.reached(1));
 }
 
+TEST_CASE("targeted run gives the same distance and path as a full run") {
+    const Graph graph = buildFixtureGraph();
+    Dijkstra full(graph);
+    full.run(1);
+
+    Dijkstra targeted(graph);
+    targeted.run(1, /*target=*/4);
+
+    CHECK(targeted.reached(4));
+    CHECK(targeted.distanceTo(4) == doctest::Approx(full.distanceTo(4)));
+    CHECK(targeted.pathTo(4) == full.pathTo(4));
+    CHECK(targeted.expandedCount() <= full.expandedCount());
+}
+
+TEST_CASE("targeted run with an unreachable target explores without error") {
+    const Graph graph = buildFixtureGraph();
+    Dijkstra solver(graph);
+    solver.run(1, /*target=*/6);
+
+    CHECK_FALSE(solver.reached(6));
+    CHECK(solver.pathTo(6).empty());
+    // Everything actually reachable was still settled along the way.
+    CHECK(solver.reached(5));
+}
+
 TEST_CASE(
     "solver can be rerun from a different source, replacing prior state") {
     const Graph graph = buildFixtureGraph();
