@@ -458,7 +458,7 @@ map.on("click", async (event) => {
 function parseBulkCount(input) {
   const count = Math.floor(Number(input.value));
   if (!Number.isFinite(count) || count < 1) return 1;
-  return Math.min(count, 200);
+  return Math.min(count, 1000);
 }
 
 async function addVehiclesBulk(count) {
