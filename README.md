@@ -24,39 +24,7 @@ route line while the vehicle drives it live, in real Cluj-Napoca streets:
 
 ## Architecture
 
-```mermaid
-flowchart TD
-    FE[MapLibre GL JS<br/>click to add car / request]
-
-    subgraph API["Python API layer (FastAPI)"]
-        TICK[tick loop, ~2s cadence]
-        WS[WebSocket broadcast]
-        TS[trip persistence]
-    end
-
-    subgraph Engine["C++ dispatch engine"]
-        GRAPH[OSM road graph]
-        ROUTE[Dijkstra / A* / ALT]
-        SPATIAL[grid spatial index]
-        MCMF[MCMF assignment]
-    end
-
-    DB[(MySQL<br/>trip logs)]
-
-    FE <-- HTTP / WebSocket --> API
-    API <-- HTTP/JSON --> Engine
-    API --> DB
-
-    classDef frontend fill:#2563eb,color:#fff,stroke:#1d4ed8,stroke-width:1px;
-    classDef api fill:#0891b2,color:#fff,stroke:#0e7490,stroke-width:1px;
-    classDef engine fill:#16a34a,color:#fff,stroke:#15803d,stroke-width:1px;
-    classDef db fill:#f97316,color:#fff,stroke:#c2410c,stroke-width:1px;
-
-    class FE frontend
-    class TICK,WS,TS api
-    class GRAPH,ROUTE,SPATIAL,MCMF engine
-    class DB db
-```
+<img src="docs/media/architecture.png" width="800" alt="Architecture diagram: MapLibre GL JS frontend talks HTTP/WebSocket to the Python API layer (tick loop, WebSocket broadcast, trip persistence), which talks HTTP/JSON to the C++ dispatch engine (OSM road graph, Dijkstra/A*/ALT, grid spatial index, MCMF assignment) and writes trip logs to MySQL" />
 
 Two services, split by workload:
 
@@ -112,6 +80,11 @@ Full write-ups with methodology and result tables live in `docs/`:
   k-d tree's rebuild-per-update cost is ~600x slower than the grid at 10,000
   points; the k-d tree's query edge is real but small and never the
   bottleneck once fleet size dominates.
+- [`docs/fleet-scale-benchmark.md`](docs/fleet-scale-benchmark.md) — pushed
+  10x past the demo below: 10,000 vehicles and 10,000 concurrent requests
+  scripted directly against the engine, 99.7% matched within 40 ticks, ~127
+  MB peak memory, with the 0.3% that never matched traced to disconnected
+  fragments in the OSM extract rather than a matcher bug.
 
 What that looks like in practice — 1,000 vehicles and 1,000 concurrent
 requests dispatched live across all of Cluj-Napoca:
