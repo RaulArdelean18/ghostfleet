@@ -1,6 +1,6 @@
 # Database
 
-MySQL schema for the road graph (nodes/edges) and trip logs.
+MySQL schema for the road graph (nodes/edges), trip logs, and Phase 6 POI data.
 
 Apply it with:
 
@@ -14,3 +14,13 @@ It connects using these env vars, defaulting to a local root login:
 `MYSQL_HOST` (127.0.0.1), `MYSQL_PORT` (3306), `MYSQL_USER` (root),
 `MYSQL_PASSWORD` (empty), `MYSQL_DB` (ghostfleet). If MySQL isn't reachable at
 startup, persistence is silently disabled and the live simulation keeps running.
+
+## POI tables (Phase 6)
+
+`poi_locations` and `poi_hex_scores` back the demand-prediction layer. They're
+populated by `scripts/fetch_pois.py` — a one-off fetch from the Overpass API
+(`pip install -r scripts/requirements.txt` first), separate from the routing
+extract in `data/cluj-napoca.osm`, which carries no POI tags. `poi_hex_scores`
+holds POI counts per H3 res-9 hex per category; that resolution must match
+whatever the later trip aggregation uses. The script reuses the same `MYSQL_*`
+env vars.

@@ -56,3 +56,26 @@ CREATE TABLE IF NOT EXISTS trips (
     KEY idx_trips_requested_at (requested_at),
     KEY idx_trips_status (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Phase 6 demand-model POIs; fetched once by scripts/fetch_pois.py, separate from the routing extract.
+CREATE TABLE IF NOT EXISTS poi_locations (
+    id        BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    osm_type  ENUM('node', 'way') NOT NULL COMMENT 'OSM node/way ids share no namespace',
+    osm_id    BIGINT UNSIGNED NOT NULL,
+    category  VARCHAR(32) NOT NULL COMMENT 'campus|school|entertainment|shopping|office|transport_hub',
+    subtype   VARCHAR(64) NULL COMMENT 'source OSM tag value, e.g. university',
+    lat       DOUBLE NOT NULL,
+    lon       DOUBLE NOT NULL,
+    name      VARCHAR(255) NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_poi_osm (osm_type, osm_id),
+    KEY idx_poi_category (category)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- POI counts per H3 res-9 hex + category; resolution must match the later trip aggregation.
+CREATE TABLE IF NOT EXISTS poi_hex_scores (
+    hex_id    VARCHAR(16) NOT NULL COMMENT 'H3 cell index, e.g. 891e2c4b1a3ffff',
+    category  VARCHAR(32) NOT NULL,
+    score     INT NOT NULL DEFAULT 0 COMMENT 'POIs of this category in the hex',
+    PRIMARY KEY (hex_id, category)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
