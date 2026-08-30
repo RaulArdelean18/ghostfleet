@@ -1,0 +1,4 @@
+# scripts/fetch_pois.py only - not used by the API service or CI.
+h3>=4,<5
+PyMySQL>=1.1
+requests>=2.32
