@@ -1,5 +1,7 @@
 # Ghostfleet
 
+[![CI](https://github.com/RaulArdelean18/ghostfleet/actions/workflows/cy.yml/badge.svg)](https://github.com/RaulArdelean18/ghostfleet/actions/workflows/cy.yml)
+
 A ride-dispatch simulator for Cluj-Napoca, built to explore how far you can
 push routing, spatial indexing, and assignment optimization before reaching
 for a distributed-systems solution.
