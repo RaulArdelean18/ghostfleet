@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  cpp-tests:
+    name: C++ engine (build + tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S dispatch-engine -B dispatch-engine/build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build engine + tests
+        run: cmake --build dispatch-engine/build --target dispatch_engine dispatch_engine_tests -j
+
+      - name: Run tests
+        run: ./dispatch-engine/build/dispatch_engine_tests
+
+  python-tests:
+    name: Python API (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          cd api
+          pip install -r requirements.txt
+
+      - name: Run tests
+        run: |
+          cd api
+          pytest
