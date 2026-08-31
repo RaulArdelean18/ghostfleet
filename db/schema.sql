@@ -62,14 +62,16 @@ CREATE TABLE IF NOT EXISTS poi_locations (
     id        BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     osm_type  ENUM('node', 'way') NOT NULL COMMENT 'OSM node/way ids share no namespace',
     osm_id    BIGINT UNSIGNED NOT NULL,
-    category  VARCHAR(32) NOT NULL COMMENT 'campus|school|entertainment|shopping|office|transport_hub',
+    category  VARCHAR(32) NOT NULL COMMENT 'residential|campus|school|entertainment|shopping|office|transport_hub',
     subtype   VARCHAR(64) NULL COMMENT 'source OSM tag value, e.g. university',
     lat       DOUBLE NOT NULL,
     lon       DOUBLE NOT NULL,
     name      VARCHAR(255) NULL,
+    hex_id    VARCHAR(16) NULL COMMENT 'H3 res-9 cell this POI falls in',
     PRIMARY KEY (id),
     UNIQUE KEY uq_poi_osm (osm_type, osm_id),
-    KEY idx_poi_category (category)
+    KEY idx_poi_category (category),
+    KEY idx_poi_hex (hex_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- POI counts per H3 res-9 hex + category; resolution must match the later trip aggregation.
