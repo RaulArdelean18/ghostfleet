@@ -35,10 +35,15 @@ CATEGORY_MAP = {
     "department_store": "shopping",
 }
 
-CATEGORIES = ("campus", "school", "entertainment", "shopping", "office", "transport_hub")
+# residential is the base demand layer; large landuse=residential polygons are
+# skipped, the signal comes from per-building tags (well-mapped in Cluj).
+RESIDENTIAL_BUILDINGS = ("apartments", "residential", "dormitory", "house", "terrace")
+
+CATEGORIES = ("residential", "campus", "school", "entertainment", "shopping", "office", "transport_hub")
 
 _AMENITY_RE = "^(university|college|school|kindergarten|restaurant|bar|cafe)$"
 _SHOP_RE = "^(mall|department_store)$"
+_BUILDING_RE = "^(" + "|".join(RESIDENTIAL_BUILDINGS) + ")$"
 
 # node + way: campuses/malls/offices are often polygons; `out center` gives a centroid.
 QUERY = f"""
@@ -54,6 +59,8 @@ QUERY = f"""
   way ["railway"="station"]({BBOX});
   node["aeroway"="aerodrome"]({BBOX});
   way ["aeroway"="aerodrome"]({BBOX});
+  node["building"~"{_BUILDING_RE}"]({BBOX});
+  way ["building"~"{_BUILDING_RE}"]({BBOX});
 );
 out center;
 """
@@ -88,6 +95,8 @@ def categorize(tags):
         return "shopping", tags["shop"]
     if tags.get("amenity") in CATEGORY_MAP:
         return CATEGORY_MAP[tags["amenity"]], tags["amenity"]
+    if tags.get("building") in RESIDENTIAL_BUILDINGS:
+        return "residential", tags["building"]
     return None
 
 
@@ -115,8 +124,9 @@ def build_rows(elements):
             continue
         category, subtype = result
         lat, lon = coords
-        rows.append((el["type"], el["id"], category, subtype, lat, lon, tags.get("name")))
-        hex_scores[(h3.latlng_to_cell(lat, lon, H3_RESOLUTION), category)] += 1
+        hex_id = h3.latlng_to_cell(lat, lon, H3_RESOLUTION)
+        rows.append((el["type"], el["id"], category, subtype, lat, lon, tags.get("name"), hex_id))
+        hex_scores[(hex_id, category)] += 1
     return rows, hex_scores, skipped
 
 
@@ -142,8 +152,8 @@ def write(rows, hex_scores):
             cur.execute("DELETE FROM poi_locations")
             cur.executemany(
                 "INSERT INTO poi_locations "
-                "(osm_type, osm_id, category, subtype, lat, lon, name) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                "(osm_type, osm_id, category, subtype, lat, lon, name, hex_id) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                 rows,
             )
             cur.executemany(
