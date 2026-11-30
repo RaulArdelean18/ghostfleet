@@ -116,3 +116,12 @@ CREATE TABLE IF NOT EXISTS demand_events (
     PRIMARY KEY (id),
     KEY idx_events_starts_at (starts_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Average weekly demand shape per hex, built by scripts/build_hex_profiles.py; the clustering input.
+CREATE TABLE IF NOT EXISTS hex_week_profiles (
+    hex_id       VARCHAR(16) NOT NULL COMMENT 'H3 res-9 cell',
+    hour_of_week TINYINT UNSIGNED NOT NULL COMMENT '0 = Monday 00:00 .. 167 = Sunday 23:00',
+    pickups      DOUBLE NOT NULL COMMENT 'mean requests departing the hex in this hour',
+    dropoffs     DOUBLE NOT NULL COMMENT 'mean requests arriving at the hex in this hour',
+    PRIMARY KEY (hex_id, hour_of_week)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
