@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Fetch Cluj-Napoca POIs from Overpass, categorize them, and store locations +
-H3 per-hex scores in MySQL (db/schema.sql poi_* tables).
+"""Load Cluj-Napoca POIs, categorize them, and store locations + H3 per-hex
+scores in MySQL (db/schema.sql poi_* tables).
 
+Source: the Geofabrik Romania extract clipped to the Cluj BBOX
+(https://download.geofabrik.de/europe/romania.html -> data/romania-latest.osm.pbf),
+or the same tags queried live from Overpass when --pbf is omitted.
 One-off, not for the live loop/tests/CI. `pip install -r scripts/requirements.txt`,
-then `python scripts/fetch_pois.py [--dry-run]`. Reuses the API's MYSQL_* env vars.
+then `python scripts/fetch_pois.py --pbf data/romania-latest.osm.pbf [--dry-run]`.
+Reuses the API's MYSQL_* env vars; OVERPASS_URL pins one Overpass instance.
 """
 import argparse
 import os
@@ -15,7 +19,18 @@ import h3
 import pymysql
 import requests
 
-OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+# Overpass instances, tried in order each round.
+OVERPASS_URLS = (
+    [os.environ["OVERPASS_URL"]] if os.environ.get("OVERPASS_URL") else [
+        "https://overpass-api.de/api/interpreter",
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+    ]
+)
+ROUNDS = 4
+
+# Overpass rejects the default python-requests User-Agent.
+HEADERS = {"User-Agent": "poi-fetch-script/1.0 (python-requests)"}
 
 # S,W,N,E - matches fetch_osm_extract.sh so POI hexes align with the road graph.
 BBOX = "46.72,23.54,46.82,23.68"
@@ -67,20 +82,60 @@ out center;
 
 
 def fetch_elements():
-    """POST the query, retrying transient 429/504s."""
-    for attempt in range(1, 4):
-        try:
-            resp = requests.post(OVERPASS_URL, data={"data": QUERY}, timeout=(10, 180))
-            if resp.status_code in (429, 504):
-                raise requests.HTTPError(f"Overpass returned {resp.status_code}")
-            resp.raise_for_status()
-            return resp.json()["elements"]
-        except (requests.RequestException, ValueError) as exc:
-            if attempt == 3:
-                raise SystemExit(f"Overpass fetch failed after 3 attempts: {exc}")
-            wait = 5 * attempt
-            print(f"  attempt {attempt} failed ({exc}); retrying in {wait}s", file=sys.stderr)
+    """POST the query, cycling through instances on timeouts/429/5xx."""
+    for round_no in range(1, ROUNDS + 1):
+        for url in OVERPASS_URLS:
+            try:
+                resp = requests.post(url, data={"data": QUERY}, headers=HEADERS, timeout=(15, 240))
+                if 400 <= resp.status_code < 500 and resp.status_code != 429:
+                    raise SystemExit(f"{url} rejected the request: {resp.status_code} {resp.reason}")
+                resp.raise_for_status()
+                return resp.json()["elements"]
+            except (requests.RequestException, ValueError) as exc:
+                print(f"  {url} failed: {type(exc).__name__} {exc}"[:200], file=sys.stderr)
+        if round_no < ROUNDS:
+            wait = 30 * round_no
+            print(f"  round {round_no}/{ROUNDS} failed on every instance; retrying in {wait}s",
+                  file=sys.stderr)
             time.sleep(wait)
+    raise SystemExit(f"Overpass fetch failed on every instance after {ROUNDS} rounds")
+
+
+def read_pbf(path):
+    """Tracked POI nodes/ways inside BBOX, as Overpass-style JSON elements."""
+    import osmium  # only needed for --pbf
+
+    south, west, north, east = map(float, BBOX.split(","))
+
+    def inside(lat, lon):
+        return south <= lat <= north and west <= lon <= east
+
+    processor = (
+        osmium.FileProcessor(path, osmium.osm.NODE | osmium.osm.WAY)
+        .with_locations()
+        .with_filter(osmium.filter.KeyFilter(
+            "amenity", "shop", "office", "railway", "aeroway", "building"))
+    )
+    elements = []
+    for obj in processor:
+        tags = {tag.k: tag.v for tag in obj.tags}
+        if categorize(tags) is None:
+            continue
+        if obj.is_node():
+            if obj.location.valid() and inside(obj.location.lat, obj.location.lon):
+                elements.append({"type": "node", "id": obj.id, "tags": tags,
+                                 "lat": obj.location.lat, "lon": obj.location.lon})
+            continue
+        locs = [n.location for n in obj.nodes if n.location.valid()]
+        if not locs:
+            continue
+        # A way sits at the centre of its bounding box.
+        lat = (min(l.lat for l in locs) + max(l.lat for l in locs)) / 2
+        lon = (min(l.lon for l in locs) + max(l.lon for l in locs)) / 2
+        if inside(lat, lon):
+            elements.append({"type": "way", "id": obj.id, "tags": tags,
+                             "center": {"lat": lat, "lon": lon}})
+    return elements
 
 
 def categorize(tags):
@@ -173,10 +228,16 @@ def main():
     parser = argparse.ArgumentParser(description="Fetch, categorize and store Cluj-Napoca POIs.")
     parser.add_argument("--dry-run", action="store_true",
                         help="fetch and categorize, but don't write to MySQL")
+    parser.add_argument("--pbf", metavar="PATH",
+                        help="local .osm.pbf extract, e.g. data/romania-latest.osm.pbf")
     args = parser.parse_args()
 
-    elements = fetch_elements()
-    print(f"Fetched {len(elements)} raw elements")
+    if args.pbf:
+        elements = read_pbf(args.pbf)
+        print(f"Read {len(elements)} POI elements from {args.pbf}")
+    else:
+        elements = fetch_elements()
+        print(f"Fetched {len(elements)} raw elements")
 
     rows, hex_scores, skipped = build_rows(elements)
     print(f"Categorized {len(rows)} POIs ({skipped} skipped):")

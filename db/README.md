@@ -18,10 +18,12 @@ startup, persistence is silently disabled and the live simulation keeps running.
 ## POI tables (Phase 6)
 
 `poi_locations` and `poi_hex_scores` back the demand-prediction layer. They're
-populated by `scripts/fetch_pois.py` — a one-off fetch from the Overpass API
-(`pip install -r scripts/requirements.txt` first), separate from the routing
-extract in `data/cluj-napoca.osm`, which carries no POI tags. `poi_hex_scores`
-holds POI counts per H3 res-9 hex per category; that resolution must match
+populated by `scripts/fetch_pois.py` — a one-off load from the Geofabrik
+Romania extract (`--pbf data/romania-latest.osm.pbf`) clipped to Cluj, or from
+the Overpass API without `--pbf` (`pip install -r scripts/requirements.txt`
+first). It's separate from the routing extract in `data/cluj-napoca.osm`,
+which carries no POI tags. `poi_hex_scores` holds POI counts per H3 res-9 hex
+per category; that resolution must match
 whatever the later trip aggregation uses. Categories: `residential` (from OSM
 buildings — the base demand layer), `campus`, `school`, `entertainment`,
 `shopping`, `office`, `transport_hub`. Each `poi_locations` row also carries the
