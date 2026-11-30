@@ -12,6 +12,11 @@ fleet scale, live, as both sets change every couple of seconds. That's a
 global optimization problem (min-cost max-flow), not a greedy nearest-match,
 and it's the part of this project that took the most thought.
 
+On top of that sits a **demand-prediction layer**: hexes of the city are
+clustered into demand zones, next-hour pickups are forecast per zone, and the
+forecast is fed back into the assignment solver as *ghost requests* so idle
+vehicles move towards demand before it appears.
+
 ## Demo
 
 <img src="docs/media/intro-zoom.gif" width="800" alt="Zooming into the live Cluj-Napoca map as vehicles animate along real routes" />
@@ -34,8 +39,9 @@ Two services, split by workload:
   queries, and the assignment solver. Stateful across ticks (tracks every
   vehicle/request's lifecycle), exposed over a small HTTP/JSON API.
 - **Python API layer** — the browser-facing surface: forwards requests to the
-  engine, runs the live tick loop, broadcasts state over WebSocket, persists
-  completed trips to MySQL, and will host the ML demand-prediction layer.
+  engine, runs the live tick loop, broadcasts state over WebSocket, and
+  persists completed trips to MySQL. It also holds the demand-prediction code
+  (`api/app/demand/`), which the offline scripts in `scripts/` drive.
 
 They talk over plain HTTP/JSON, not gRPC or shared memory — the tick cadence
 is ~2s, so there's no latency pressure that would justify the extra
@@ -55,7 +61,9 @@ complexity.
 - **Assignment** — vehicle-to-request matching is solved as a sparse min-cost
   max-flow problem (Dijkstra + Johnson potentials for reduced costs), not a
   greedy nearest-vehicle match, so the fleet-wide assignment is optimal for
-  the current snapshot rather than locally greedy.
+  the current snapshot rather than locally greedy. Forecast demand can join
+  the same flow network as penalised **ghost requests** (`POST /ghosts`):
+  real requests always win, and only spare vehicles reposition.
 - **Live loop** — the API layer calls `/tick` on the engine every ~2s, which
   advances in-progress trips (assigned → boarding → on-trip → complete) and
   matches any pending requests against idle vehicles.
@@ -63,8 +71,9 @@ complexity.
   bulk-add up to 1,000 of either at once, erase individual vehicles, or clear
   the whole map. Watch matches get assigned and animate along their real
   route live.
-- **Persistence** — completed trip lifecycles land in MySQL, which is the
-  training data source for the upcoming demand-prediction model.
+- **Persistence** — completed trip lifecycles land in MySQL, alongside the
+  POI, synthetic-demand, profile and zone tables of the demand-prediction
+  layer (see [`db/README.md`](db/README.md)).
 - **Metrics** — an in-memory rolling window (last 500 samples) of assignment
   count, pending-request count, and wait-time/ETA stats (avg/min/max),
   exposed at `GET /metrics` on the API layer.
@@ -94,6 +103,45 @@ requests dispatched live across all of Cluj-Napoca:
 <img src="docs/media/scale-demo.gif" width="800" alt="1000 vehicles and 1000 requests being dispatched across all of Cluj-Napoca in real time" />
 <img src="docs/media/fleet-scale.png" width="800" alt="Static view of 1000 vehicles and 1000 requests spread across Cluj-Napoca" />
 
+## Demand prediction
+
+A pipeline from map data to repositioning decisions, each stage written up
+with its method, results and limitations:
+
+1. **Points of interest** — 13,779 OpenStreetMap POIs in Cluj-Napoca
+   (homes, offices, campuses, schools, nightlife, shopping, transport hubs),
+   scored per H3 res-9 hex.
+2. **Synthetic demand** — hourly demand curves per POI category and a gravity
+   model for destinations generate six weeks of ride requests (680k), with
+   day-to-day noise, rainy days and one-off venue events.
+3. **Demand zones** — hexes with similar weekly demand are merged into 20
+   contiguous zones by spatially-constrained Ward clustering, implemented from
+   scratch.
+4. **Forecasting** — LightGBM predicts next-hour pickups per zone, measured
+   against seasonal baselines and an oracle noise floor.
+5. **Ghost requests** — the forecast becomes penalised nodes in the engine's
+   min-cost flow; held-out days are replayed through the real engine with and
+   without them.
+
+<p>
+  <img src="docs/media/zones-map.png" width="800" alt="Cluj-Napoca hexes shaded by weekly demand, and the same hexes grouped into 20 demand zones" />
+</p>
+<p>
+  <img src="docs/media/ghosts-fleet.png" width="800" alt="Mean wait and share picked up within 5 minutes against fleet size, with and without ghost requests" />
+</p>
+
+- [`docs/demand-zones.md`](docs/demand-zones.md) — spatially-constrained
+  Ward clustering of H3 hexes by weekly demand shape, compared against
+  k-means (which explains more variance but scatters its zones across 186
+  disconnected pieces).
+- [`docs/demand-forecast.md`](docs/demand-forecast.md) — next-hour pickup
+  forecasts per zone: LightGBM cuts error from 17.8% to 15.2% WAPE, closing
+  ~43% of the gap to the Poisson noise floor measured with an oracle.
+- [`docs/ghost-requests.md`](docs/ghost-requests.md) — on replayed held-out
+  days, mean wait drops up to 22% when the fleet has slack (250 vehicles with
+  ghosts beat 300 without on a Saturday) and barely moves when it is
+  saturated, at the cost of 33–78% more empty driving.
+
 ## Prerequisites
 
 - **CMake ≥ 3.16** and a C++17 compiler (GCC/Clang/MSVC)
@@ -101,6 +149,10 @@ requests dispatched live across all of Cluj-Napoca:
 - **Node.js 18+** (npm)
 - **MySQL 8+**
 - **Bash**, for `scripts/fetch_osm_extract.sh` (Git Bash on Windows)
+- For the demand-prediction pipeline only: the
+  [Geofabrik Romania extract](https://download.geofabrik.de/europe/romania.html)
+  (~330 MB, saved as `data/romania-latest.osm.pbf`) and the packages in
+  `scripts/requirements.txt` (h3, pyosmium, LightGBM, matplotlib)
 
 ## Running it locally
 
@@ -144,6 +196,19 @@ npm run dev
 ```
 Talks to the API layer via `VITE_API_BASE_URL` (default `http://localhost:8000`).
 
+**6. Demand-prediction pipeline** (offline, optional; needs the schema from
+step 2):
+```
+pip install -r scripts/requirements.txt
+python scripts/fetch_pois.py --pbf data/romania-latest.osm.pbf   # Geofabrik extract; omit --pbf to use Overpass
+python scripts/simulate_demand.py        # six weeks of synthetic requests
+python scripts/build_hex_profiles.py     # weekly profile per hex
+python scripts/cluster_zones.py          # demand zones -> hex_zones
+python scripts/plot_zones.py             # zone figures for docs/
+python scripts/forecast_zones.py         # forecast evaluation + figures
+python scripts/replay_ghosts.py          # needs a running engine; see docs/ghost-requests.md
+```
+
 ## Tests & benchmarks
 
 ```
@@ -155,18 +220,6 @@ dispatch-engine/build/dispatch_engine_tests.exe
 cd api && pytest
 ```
 
-- [`docs/demand-zones.md`](docs/demand-zones.md) — demand zones for
-  forecasting: spatially-constrained Ward clustering of H3 hexes by weekly
-  demand shape, compared against k-means (which explains more variance but
-  scatters its zones across 186 disconnected pieces).
-- [`docs/demand-forecast.md`](docs/demand-forecast.md) — next-hour pickup
-  forecasts per zone: LightGBM cuts error from 17.8% to 15.2% WAPE, closing
-  ~43% of the gap to the Poisson noise floor measured with an oracle.
-- [`docs/ghost-requests.md`](docs/ghost-requests.md) — forecast demand as
-  penalised ghost nodes in the MCMF assignment: on replayed held-out days,
-  mean wait drops up to 22% when the fleet has slack (250 vehicles with ghosts
-  beat 300 without on a Saturday), at the cost of 33–78% more empty driving.
-
 Benchmark binaries (`benchmark_astar`, `benchmark_spatial_index`,
 `benchmark_dijkstra`, `graph_stats`) build alongside the main tests via the
 same CMake configure step.
@@ -175,10 +228,13 @@ same CMake configure step.
 
 Routing, spatial indexing, assignment, and the live dispatch loop
 (engine ↔ API ↔ frontend, with MySQL persistence and basic metrics) are done
-and working end to end. Next up: a demand-prediction model trained on logged
-trips, feeding "ghost request" nodes into the assignment solver so idle
-vehicles reposition toward predicted demand instead of only reacting to
-requests that have already arrived.
+and working end to end. The demand-prediction layer — POIs, synthetic demand,
+zones, forecasts and ghost requests in the engine — is done and evaluated
+offline.
+
+Next up: wiring ghosts into the live simulation (the API sending forecasts as
+ghosts, the map drawing them and the vehicles repositioning towards them),
+then a public deployment.
 
 ## License & attribution
 
