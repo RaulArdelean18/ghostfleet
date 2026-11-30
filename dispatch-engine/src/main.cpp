@@ -39,6 +39,7 @@ std::string vehicleStatusName(DispatchService::VehicleStatus status) {
         case DispatchService::VehicleStatus::Assigned: return "assigned";
         case DispatchService::VehicleStatus::Boarding: return "boarding";
         case DispatchService::VehicleStatus::OnTrip: return "on_trip";
+        case DispatchService::VehicleStatus::Repositioning: return "repositioning";
     }
     return "idle";
 }
@@ -60,7 +61,10 @@ json vehicleToJson(const DispatchService::VehicleState &vehicle, const Graph &gr
              {"lon", node.lon},
              {"status", vehicleStatusName(vehicle.status)}};
     if (vehicle.status != DispatchService::VehicleStatus::Idle) {
-        out["request_id"] = vehicle.assigned_request_id;
+        if (vehicle.status == DispatchService::VehicleStatus::Repositioning)
+            out["target_node_id"] = vehicle.reposition_node_id;
+        else
+            out["request_id"] = vehicle.assigned_request_id;
         out["eta_s"] = vehicle.eta_s;
         out["remaining_s"] = vehicle.remaining_s;
 
@@ -153,8 +157,16 @@ int main() {
         if (!requireUint64(body, "request_id", res, request_id)) return;
         if (!requireUint64(body, "node_id", res, node_id)) return;
 
-        if (service.addRequest(request_id, node_id) == DispatchService::AddResult::UnknownNode) {
-            writeError(res, 400, "unknown node_id");
+        std::optional<std::uint64_t> destination;
+        if (body.contains("destination_node_id")) {
+            std::uint64_t destination_node_id = 0;
+            if (!requireUint64(body, "destination_node_id", res, destination_node_id)) return;
+            destination = destination_node_id;
+        }
+
+        if (service.addRequest(request_id, node_id, destination) ==
+            DispatchService::AddResult::UnknownNode) {
+            writeError(res, 400, "unknown node_id or destination_node_id");
             return;
         }
 
@@ -207,8 +219,51 @@ int main() {
                          "application/json");
     });
 
-    server.Post("/tick", [&](const httplib::Request &, httplib::Response &res) {
-        const auto result = service.tick();
+    server.Post("/ghosts", [&](const httplib::Request &req, httplib::Response &res) {
+        json body;
+        try {
+            body = json::parse(req.body);
+        } catch (const json::parse_error &) {
+            writeError(res, 400, "invalid JSON body");
+            return;
+        }
+        if (!body.contains("node_ids") or !body["node_ids"].is_array()) {
+            writeError(res, 400, "missing or invalid field: node_ids");
+            return;
+        }
+        std::vector<std::uint64_t> nodeIds;
+        for (const auto &value : body["node_ids"]) {
+            if (!value.is_number_unsigned()) {
+                writeError(res, 400, "node_ids must be unsigned integers");
+                return;
+            }
+            nodeIds.push_back(value.get<std::uint64_t>());
+        }
+        const std::size_t kept = service.setGhosts(nodeIds);
+        res.set_content(json{{"ghosts", kept}, {"skipped", nodeIds.size() - kept}}.dump(),
+                         "application/json");
+    });
+
+    // Optional {"elapsed_s": x} advances simulated time instead of wall-clock time.
+    server.Post("/tick", [&](const httplib::Request &req, httplib::Response &res) {
+        std::optional<double> elapsed;
+        if (!req.body.empty()) {
+            json body;
+            try {
+                body = json::parse(req.body);
+            } catch (const json::parse_error &) {
+                writeError(res, 400, "invalid JSON body");
+                return;
+            }
+            if (body.contains("elapsed_s")) {
+                if (!body["elapsed_s"].is_number() or body["elapsed_s"].get<double>() < 0.0) {
+                    writeError(res, 400, "elapsed_s must be a non-negative number");
+                    return;
+                }
+                elapsed = body["elapsed_s"].get<double>();
+            }
+        }
+        const auto result = service.tick(elapsed);
 
         json assignmentsJson = json::array();
         for (const auto &assignment : result.assignments) {
@@ -231,9 +286,18 @@ int main() {
                                        {"distance_m", completion.distance_m}});
         }
 
+        json repositionsJson = json::array();
+        for (const auto &move : result.repositions) {
+            repositionsJson.push_back({{"vehicle_id", move.vehicle_id},
+                                       {"from_node_id", move.from_node_id},
+                                       {"to_node_id", move.to_node_id},
+                                       {"eta_s", move.eta_s}});
+        }
+
         res.set_content(json{{"assignments", assignmentsJson},
                              {"pickups", pickupsJson},
-                             {"completions", completionsJson}}
+                             {"completions", completionsJson},
+                             {"repositions", repositionsJson}}
                              .dump(),
                          "application/json");
     });

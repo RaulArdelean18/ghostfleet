@@ -162,6 +162,10 @@ cd api && pytest
 - [`docs/demand-forecast.md`](docs/demand-forecast.md) — next-hour pickup
   forecasts per zone: LightGBM cuts error from 17.8% to 15.2% WAPE, closing
   ~43% of the gap to the Poisson noise floor measured with an oracle.
+- [`docs/ghost-requests.md`](docs/ghost-requests.md) — forecast demand as
+  penalised ghost nodes in the MCMF assignment: on replayed held-out days,
+  mean wait drops up to 22% when the fleet has slack (250 vehicles with ghosts
+  beat 300 without on a Saturday), at the cost of 33–78% more empty driving.
 
 Benchmark binaries (`benchmark_astar`, `benchmark_spatial_index`,
 `benchmark_dijkstra`, `graph_stats`) build alongside the main tests via the

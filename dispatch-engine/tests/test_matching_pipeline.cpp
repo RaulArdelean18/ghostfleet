@@ -169,3 +169,36 @@ TEST_CASE("no vehicles, no requests, or k=0 all produce an empty match") {
     CHECK(pipeline.match({}, /*k=*/1).empty());     // no requests
     CHECK(pipeline.match({{100, 100}}, /*k=*/0).empty()); // k=0
 }
+
+TEST_CASE("a ghost's sink penalty makes real requests win the vehicle") {
+    // One vehicle: the ghost is 5 s away, the real request 50 s.
+    Graph graph;
+    graph.addNode(10, 0.0, 0.0);  // vehicle
+    graph.addNode(200, 0.0, 0.0); // real request
+    graph.addNode(201, 0.0, 0.0); // ghost
+    graph.addEdge(10, 200, 50.0, kSpeedOneMps, 1);
+    graph.addEdge(10, 201, 5.0, kSpeedOneMps, 2);
+
+    MatchingPipeline pipeline(graph, /*cell_size_m=*/500.0);
+    pipeline.addVehicle(0, 10);
+
+    const auto assignments = pipeline.match({{100, 200}, {101, 201, /*ghost=*/true}}, /*k=*/2);
+    REQUIRE(assignments.size() == 1);
+    CHECK(assignments[0].request_id == 100);
+    CHECK_FALSE(assignments[0].ghost);
+}
+
+TEST_CASE("ghosts farther than max_eta_s get no candidates") {
+    Graph graph;
+    graph.addNode(10, 0.0, 0.0);
+    graph.addNode(201, 0.0, 0.0);
+    graph.addEdge(10, 201, 400.0, kSpeedOneMps, 1);
+
+    MatchingPipeline pipeline(graph, /*cell_size_m=*/500.0);
+    pipeline.addVehicle(0, 10);
+
+    CHECK(pipeline.match({{101, 201, true}}, 1, {/*penalty_s=*/3600.0, /*max_eta_s=*/300.0}).empty());
+    const auto near = pipeline.match({{101, 201, true}}, 1, {3600.0, 500.0});
+    REQUIRE(near.size() == 1);
+    CHECK(near[0].ghost);
+}

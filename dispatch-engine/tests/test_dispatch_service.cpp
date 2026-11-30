@@ -400,3 +400,160 @@ TEST_CASE("nearestNode measures distance to the nearest road segment, not the ne
     REQUIRE(offStreet.has_value());
     CHECK(offStreet->distance_m == doctest::Approx(30.0).epsilon(0.05));
 }
+
+namespace {
+
+// vehicle(1) --10m-- 100 --115m-- 200, plus 1 --120m-- 200 and 1 --1000m-- 300.
+Graph buildGhostGraph() {
+    Graph graph;
+    for (const std::uint64_t id : {1, 2, 100, 200, 300})
+        graph.addNode(id, 0.0, 0.0);
+    std::uint64_t way = 1;
+    auto both = [&](std::uint64_t a, std::uint64_t b, double length_m) {
+        graph.addEdge(a, b, length_m, kSpeedOneMps, way++);
+        graph.addEdge(b, a, length_m, kSpeedOneMps, way++);
+    };
+    both(1, 100, 10.0);
+    both(100, 200, 115.0);
+    both(1, 200, 120.0);
+    both(1, 300, 1000.0);
+    both(1, 2, 1.0);
+    return graph;
+}
+
+std::size_t countStatus(const DispatchService &service, DispatchService::VehicleStatus status) {
+    const auto vehicles = service.vehicles();
+    return std::count_if(vehicles.begin(), vehicles.end(),
+                         [&](const auto &v) { return v.status == status; });
+}
+
+} // namespace
+
+TEST_CASE("an idle vehicle repositions to a ghost and is idle there on arrival") {
+    const Graph graph = buildGhostGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+    service.addVehicle(7, 1);
+    REQUIRE(service.setGhosts({200}) == 1);
+
+    const auto first = service.tick(0.0);
+    REQUIRE(first.repositions.size() == 1);
+    CHECK(first.repositions[0].vehicle_id == 7);
+    CHECK(first.repositions[0].from_node_id == 1);
+    CHECK(first.repositions[0].to_node_id == 200);
+    CHECK(first.repositions[0].eta_s == doctest::Approx(120.0));
+    CHECK(first.assignments.empty());
+
+    auto vehicle = service.vehicles().front();
+    CHECK(vehicle.status == DispatchService::VehicleStatus::Repositioning);
+    CHECK(vehicle.reposition_node_id == 200);
+    CHECK(vehicle.leg_path_node_ids == std::vector<std::uint64_t>{1, 200});
+
+    service.tick(120.0);
+    vehicle = service.vehicles().front();
+    CHECK(vehicle.status == DispatchService::VehicleStatus::Idle);
+    CHECK(vehicle.node_id == 200);
+
+    // Now sitting on the ghost: it covers it and doesn't move again.
+    CHECK(service.tick(0.0).repositions.empty());
+    CHECK(service.vehicles().front().status == DispatchService::VehicleStatus::Idle);
+}
+
+TEST_CASE("a real request wins over a ghost for the same vehicle") {
+    const Graph graph = buildGhostGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+    service.addVehicle(7, 1);
+    service.setGhosts({200});
+    service.addRequest(42, 100);
+
+    const auto result = service.tick(0.0);
+    REQUIRE(result.assignments.size() == 1);
+    CHECK(result.assignments[0].request_id == 42);
+    CHECK(result.repositions.empty());
+}
+
+TEST_CASE("a spare vehicle takes the ghost while the other serves the request") {
+    const Graph graph = buildGhostGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+    service.addVehicle(7, 1);
+    service.addVehicle(8, 2);
+    service.setGhosts({200});
+    service.addRequest(42, 100);
+
+    const auto result = service.tick(0.0);
+    CHECK(result.assignments.size() == 1);
+    CHECK(result.repositions.size() == 1);
+    CHECK(result.assignments[0].vehicle_id != result.repositions[0].vehicle_id);
+}
+
+TEST_CASE("ghosts beyond the reposition limit are ignored") {
+    const Graph graph = buildGhostGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+    service.addVehicle(7, 1);
+    service.setGhosts({300}); // 1000 s away
+
+    CHECK(service.tick(0.0).repositions.empty());
+    CHECK(countStatus(service, DispatchService::VehicleStatus::Idle) == 1);
+}
+
+TEST_CASE("a vehicle already near a ghost covers it without moving") {
+    const Graph graph = buildGhostGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+    service.addVehicle(7, 1);
+    service.setGhosts({100}); // 10 s away, under the cover radius
+
+    CHECK(service.tick(0.0).repositions.empty());
+    CHECK(service.vehicles().front().node_id == 1);
+}
+
+TEST_CASE("a ghost claimed by a repositioning vehicle isn't chased by another") {
+    const Graph graph = buildGhostGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+    service.addVehicle(7, 1);
+    service.addVehicle(8, 1);
+    service.setGhosts({200});
+
+    CHECK(service.tick(0.0).repositions.size() == 1);
+    CHECK(service.tick(0.0).repositions.empty());
+    CHECK(countStatus(service, DispatchService::VehicleStatus::Repositioning) == 1);
+
+    // Two ghosts on the same node pull two vehicles.
+    service.setGhosts({200, 200});
+    CHECK(service.tick(0.0).repositions.size() == 1);
+    CHECK(countStatus(service, DispatchService::VehicleStatus::Repositioning) == 2);
+}
+
+TEST_CASE("setGhosts skips unknown nodes and clear drops ghosts") {
+    const Graph graph = buildGhostGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+    CHECK(service.setGhosts({200, 999}) == 1);
+
+    service.clear();
+    service.addVehicle(7, 1);
+    CHECK(service.tick(0.0).repositions.empty());
+}
+
+TEST_CASE("removing a repositioning vehicle leaves requests alone") {
+    const Graph graph = buildGhostGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+    service.addVehicle(7, 1);
+    service.setGhosts({200});
+    service.tick(0.0);
+    service.addRequest(42, 300);
+
+    CHECK(service.removeVehicle(7) == DispatchService::RemoveResult::Ok);
+    REQUIRE(service.requests().size() == 1);
+    CHECK(service.requests().front().status == DispatchService::RequestStatus::Pending);
+}
+
+TEST_CASE("addRequest routes to a given destination") {
+    const Graph graph = buildGhostGraph();
+    DispatchService service(graph, /*cell_size_m=*/500.0, /*match_k=*/5);
+    REQUIRE(service.addRequest(42, 100, std::uint64_t{200}) == DispatchService::AddResult::Ok);
+
+    const auto request = service.requests().front();
+    CHECK(request.destination_node_id == 200);
+    CHECK(request.distance_m == doctest::Approx(115.0));
+    CHECK(request.dropoff_eta_s == doctest::Approx(115.0));
+    CHECK(service.addRequest(43, 100, std::uint64_t{999}) ==
+          DispatchService::AddResult::UnknownNode);
+}
