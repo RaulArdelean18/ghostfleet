@@ -28,3 +28,13 @@ whatever the later trip aggregation uses. Categories: `residential` (from OSM
 buildings — the base demand layer), `campus`, `school`, `entertainment`,
 `shopping`, `office`, `transport_hub`. Each `poi_locations` row also carries the
 `hex_id` it falls in. The script reuses the same `MYSQL_*` env vars.
+
+## Synthetic demand history (Phase 6)
+
+`demand_requests`, `demand_days` and `demand_events` hold the training set for
+demand prediction, generated offline by `scripts/simulate_demand.py` from the
+POI tables (run `fetch_pois.py` first). Each request carries its origin and
+destination H3 res-9 hex and whether it is `organic` or caused by a simulated
+`event`. `demand_days` records each day's demand multiplier and rain flag,
+`demand_events` the one-off venue spikes. A rerun replaces the whole history;
+the same `--seed` reproduces it exactly.
