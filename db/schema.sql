@@ -81,3 +81,38 @@ CREATE TABLE IF NOT EXISTS poi_hex_scores (
     score     INT NOT NULL DEFAULT 0 COMMENT 'POIs of this category in the hex',
     PRIMARY KEY (hex_id, category)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Synthetic request history from scripts/simulate_demand.py; the training set for demand prediction.
+CREATE TABLE IF NOT EXISTS demand_requests (
+    id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    requested_at    DATETIME(3) NOT NULL COMMENT 'Cluj local time',
+    origin_lat      DOUBLE NOT NULL,
+    origin_lon      DOUBLE NOT NULL,
+    origin_hex      VARCHAR(16) NOT NULL COMMENT 'H3 res-9 cell',
+    destination_lat DOUBLE NOT NULL,
+    destination_lon DOUBLE NOT NULL,
+    destination_hex VARCHAR(16) NOT NULL,
+    source          ENUM('organic', 'event') NOT NULL DEFAULT 'organic',
+    PRIMARY KEY (id),
+    KEY idx_demand_requested_at (requested_at),
+    KEY idx_demand_origin_hex (origin_hex, requested_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Per-day conditions of the simulated history (exogenous features for the forecaster).
+CREATE TABLE IF NOT EXISTS demand_days (
+    day           DATE NOT NULL,
+    demand_factor DOUBLE NOT NULL COMMENT 'multiplier on the base rate, noise x rain',
+    rain          BOOLEAN NOT NULL,
+    PRIMARY KEY (day)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Simulated one-off events (concerts, matches) that spike demand around one hex.
+CREATE TABLE IF NOT EXISTS demand_events (
+    id        BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    hex_id    VARCHAR(16) NOT NULL,
+    starts_at DATETIME NOT NULL,
+    ends_at   DATETIME NOT NULL,
+    attendees INT NOT NULL COMMENT 'extra trips each way (arrival + departure)',
+    PRIMARY KEY (id),
+    KEY idx_events_starts_at (starts_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

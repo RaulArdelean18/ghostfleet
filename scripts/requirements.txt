@@ -1,4 +1,4 @@
-# scripts/fetch_pois.py only - not used by the API service or CI.
+# scripts/fetch_pois.py + simulate_demand.py only - not used by the API service or CI.
 h3>=4,<5
 osmium>=4  # fetch_pois.py --pbf only
 PyMySQL>=1.1

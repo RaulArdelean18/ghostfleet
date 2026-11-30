@@ -116,6 +116,38 @@ def test_distance_decay_localises_destinations():
     assert far["hex_residential"] < 0.2
 
 
+# --- hex-level (cached) path ---------------------------------------------------
+
+def test_hex_trips_match_the_point_level_distributions():
+    m = model()
+    morning = [m.sample_hex_trip(TUE_0800) for _ in range(4000)]
+    pickups = Counter(t.origin_hex for t in morning)
+    assert pickups["hex_residential"] / 4000 > 0.55
+    # Cache must refresh when the hour changes.
+    late = Counter(m.sample_hex_trip(FRI_2300).origin_hex for _ in range(4000))
+    assert late["hex_entertainment"] == max(late.values())
+
+
+def test_hex_trip_points_belong_to_their_hexes():
+    m = model()
+    _, points = build_city()
+    for _ in range(300):
+        t = m.sample_hex_trip(TUE_1800)
+        assert t.origin in points[t.origin_hex]
+        assert t.destination in points[t.destination_hex]
+        assert t.origin != t.destination
+
+
+def test_trips_to_and_from_a_venue_are_pinned_to_it():
+    m = model()
+    assert {m.sample_trip_to("hex_campus", TUE_0800).destination_hex for _ in range(50)} == {
+        "hex_campus"
+    }
+    assert {m.sample_trip_from("hex_campus", TUE_0800).origin_hex for _ in range(50)} == {
+        "hex_campus"
+    }
+
+
 # --- construction / guards --------------------------------------------------
 
 def test_rejects_categories_without_a_curve():
