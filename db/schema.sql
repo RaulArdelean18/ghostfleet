@@ -125,3 +125,11 @@ CREATE TABLE IF NOT EXISTS hex_week_profiles (
     dropoffs     DOUBLE NOT NULL COMMENT 'mean requests arriving at the hex in this hour',
     PRIMARY KEY (hex_id, hour_of_week)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Demand zones: neighbouring hexes with similar weekly profiles, from scripts/cluster_zones.py.
+CREATE TABLE IF NOT EXISTS hex_zones (
+    hex_id  VARCHAR(16) NOT NULL COMMENT 'H3 res-9 cell',
+    zone_id SMALLINT UNSIGNED NOT NULL COMMENT '0 = busiest zone',
+    PRIMARY KEY (hex_id),
+    KEY idx_hex_zones_zone (zone_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

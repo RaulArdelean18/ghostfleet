@@ -155,6 +155,11 @@ dispatch-engine/build/dispatch_engine_tests.exe
 cd api && pytest
 ```
 
+- [`docs/demand-zones.md`](docs/demand-zones.md) — demand zones for
+  forecasting: spatially-constrained Ward clustering of H3 hexes by weekly
+  demand shape, compared against k-means (which explains more variance but
+  scatters its zones across 186 disconnected pieces).
+
 Benchmark binaries (`benchmark_astar`, `benchmark_spatial_index`,
 `benchmark_dijkstra`, `graph_stats`) build alongside the main tests via the
 same CMake configure step.
