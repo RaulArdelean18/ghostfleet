@@ -1,4 +1,5 @@
 # scripts/fetch_pois.py only - not used by the API service or CI.
 h3>=4,<5
+osmium>=4  # fetch_pois.py --pbf only
 PyMySQL>=1.1
 requests>=2.32
