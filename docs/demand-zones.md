@@ -163,7 +163,8 @@ nothing on weekends. Central mixed zones (0, 1, 2) carry both.
   whose one evening spike makes its mean week look unlike its neighbours'.
   Building profiles from a robust statistic (median over weeks) instead of
   the mean would stop a single night from shaping a zone.
-- **The zones still have to earn their keep.** The obvious simpler unit is a
-  coarser fixed grid (H3 res-8, ~7x larger hexes), which also fixes sparsity.
-  The forecasting step will compare forecast error on these zones against
-  res-8 hexes; the clustering is justified only if it wins.
+- **Zones do not win on forecast accuracy.** In
+  [`demand-forecast.md`](demand-forecast.md), next-hour forecasts on these
+  zones (15.2% WAPE) are slightly worse than on fixed H3 res-7 cells of
+  similar count (14.6%). Their value is behavioural boundaries and
+  demand-sized units, not a lower error.
