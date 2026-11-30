@@ -38,3 +38,8 @@ destination H3 res-9 hex and whether it is `organic` or caused by a simulated
 `event`. `demand_days` records each day's demand multiplier and rain flag,
 `demand_events` the one-off venue spikes. A rerun replaces the whole history;
 the same `--seed` reproduces it exactly.
+
+`hex_week_profiles` condenses that history into one week per hex: for each of
+the 168 hours of the week (`0` = Monday 00:00), the mean number of pickups and
+dropoffs. Every hex gets all 168 rows, zeros included. Built by
+`scripts/build_hex_profiles.py`; it is the input for clustering hexes into zones.
