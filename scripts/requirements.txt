@@ -1,5 +1,7 @@
-# scripts/fetch_pois.py + simulate_demand.py only - not used by the API service or CI.
+# Offline data scripts only - not used by the API service or CI.
 h3>=4,<5
 osmium>=4  # fetch_pois.py --pbf only
 PyMySQL>=1.1
 requests>=2.32
+matplotlib>=3.9  # plot_zones.py only
+numpy>=2  # plot_zones.py only

@@ -43,3 +43,7 @@ the same `--seed` reproduces it exactly.
 the 168 hours of the week (`0` = Monday 00:00), the mean number of pickups and
 dropoffs. Every hex gets all 168 rows, zeros included. Built by
 `scripts/build_hex_profiles.py`; it is the input for clustering hexes into zones.
+
+`hex_zones` maps every hex to a demand zone (`0` = busiest), built by
+`scripts/cluster_zones.py`: spatially-constrained Ward clustering of the weekly
+profiles, so each zone is a contiguous patch of hexes that behave alike.
