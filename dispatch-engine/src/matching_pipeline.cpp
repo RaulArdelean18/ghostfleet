@@ -32,6 +32,12 @@ struct CandidateEdge {
 
 std::vector<MatchingPipeline::Assignment>
 MatchingPipeline::match(const std::vector<Request> &requests, std::size_t k) {
+    return match(requests, k, GhostOptions{});
+}
+
+std::vector<MatchingPipeline::Assignment>
+MatchingPipeline::match(const std::vector<Request> &requests, std::size_t k,
+                        GhostOptions ghost_options) {
     std::vector<Assignment> assignments;
     if (requests.empty() or VehicleIndex.size() == 0 or k == 0)
         return assignments;
@@ -59,9 +65,11 @@ MatchingPipeline::match(const std::vector<Request> &requests, std::size_t k) {
             const std::uint64_t vehicleNode = VehicleNode.at(neighbor.id);
             if (!eta.reached(vehicleNode))
                 continue;
+            const double etaS = eta.distanceTo(vehicleNode);
+            if (request.ghost and etaS > ghost_options.max_eta_s)
+                continue;
 
-            candidateEdges.push_back(
-                {i, neighbor.id, eta.distanceTo(vehicleNode)});
+            candidateEdges.push_back({i, neighbor.id, etaS});
         }
     }
 
@@ -86,7 +94,8 @@ MatchingPipeline::match(const std::vector<Request> &requests, std::size_t k) {
     for (const auto &[vehicleId, node] : vehicleFlowNode)
         flow.addEdge(source, node, 1.0, 0.0);
     for (const auto &[requestIndex, node] : requestFlowNode)
-        flow.addEdge(node, sink, 1.0, 0.0);
+        flow.addEdge(node, sink, 1.0,
+                     requests[requestIndex].ghost ? ghost_options.penalty_s : 0.0);
 
     std::vector<MinCostFlow::EdgeHandle> handles;
     handles.reserve(candidateEdges.size());
@@ -101,8 +110,9 @@ MatchingPipeline::match(const std::vector<Request> &requests, std::size_t k) {
     for (std::size_t i = 0; i < candidateEdges.size(); ++i) {
         if (flow.flowOn(handles[i]) > 0.5) {
             const auto &edge = candidateEdges[i];
-            assignments.push_back(Assignment{
-                edge.vehicleId, requests[edge.requestIndex].id, edge.etaS});
+            const Request &request = requests[edge.requestIndex];
+            assignments.push_back(
+                Assignment{edge.vehicleId, request.id, edge.etaS, request.ghost});
         }
     }
 

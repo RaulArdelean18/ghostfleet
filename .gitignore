@@ -39,6 +39,7 @@ package-lock.json
 .env.*
 data/*.osm
 data/*.osm.pbf
+data/*.json
 *.db
 *.sqlite3
 
