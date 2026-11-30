@@ -159,6 +159,9 @@ cd api && pytest
   forecasting: spatially-constrained Ward clustering of H3 hexes by weekly
   demand shape, compared against k-means (which explains more variance but
   scatters its zones across 186 disconnected pieces).
+- [`docs/demand-forecast.md`](docs/demand-forecast.md) — next-hour pickup
+  forecasts per zone: LightGBM cuts error from 17.8% to 15.2% WAPE, closing
+  ~43% of the gap to the Poisson noise floor measured with an oracle.
 
 Benchmark binaries (`benchmark_astar`, `benchmark_spatial_index`,
 `benchmark_dijkstra`, `graph_stats`) build alongside the main tests via the
